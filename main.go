@@ -1,0 +1,638 @@
+// rulelock: agents can suggest changes to their rules, only you can approve them.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
+)
+
+const usage = `rulelock: agents can suggest changes to their rules, only you can approve them.
+
+  rulelock init                 protect the rule files in this repository
+  rulelock check                is every rule file the version you approved?
+  rulelock diff                 show what changed since you approved it
+  rulelock approve [-m reason]  read the change, then sign it with your passphrase
+  rulelock log                  every approval, with its reason and what it replaced
+  rulelock uninstall            remove the git hooks and restore yours
+
+  rulelock check --staged                 check what is about to be committed
+  rulelock check --base main [--head X]   check a pull request against its base
+`
+
+var errNotApproved = errors.New("not approved")
+
+func main() {
+	err := run(os.Args[1:])
+	switch {
+	case err == nil:
+	case errors.Is(err, errNotApproved):
+		os.Exit(1)
+	default:
+		fmt.Fprintln(os.Stderr, "rulelock: "+err.Error())
+		os.Exit(2)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Print(usage)
+		return nil
+	}
+	opts := map[string]string{}
+	allowed := map[string][]string{"check": {"--staged", "--base", "--head"}, "approve": {"-m"}}[args[0]]
+	for i := 1; i < len(args); i++ {
+		ok := false
+		for _, a := range allowed {
+			ok = ok || a == args[i]
+		}
+		if !ok {
+			return fmt.Errorf("unknown option %q\n\n%s", args[i], usage)
+		}
+		if args[i] == "--staged" {
+			opts[args[i]] = "yes"
+			continue
+		}
+		if i+1 >= len(args) || args[i+1] == "" {
+			return fmt.Errorf("%s needs a value", args[i])
+		}
+		opts[args[i]] = args[i+1]
+		i++
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	case "init", "check", "diff", "approve", "log", "uninstall":
+	default:
+		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "init":
+		return cmdInit(root)
+	case "check":
+		return cmdCheck(root, opts)
+	case "diff":
+		return cmdDiff(root)
+	case "approve":
+		return cmdApprove(root, opts["-m"])
+	case "log":
+		return cmdLog(root)
+	}
+	return uninstallHooks(root)
+}
+
+// ---- terminal: approval always talks to the real terminal, never to pipes ----
+
+type console struct{ in, out *os.File }
+
+func openConsole() (*console, error) {
+	no := errors.New("approving needs a person at a terminal")
+	if runtime.GOOS == "windows" {
+		in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
+		if err != nil {
+			return nil, no
+		}
+		out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+		if err != nil {
+			return nil, no
+		}
+		return &console{in, out}, nil
+	}
+	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return nil, no
+	}
+	return &console{f, f}, nil
+}
+
+func (c *console) secret(prompt string) ([]byte, error) {
+	fmt.Fprint(c.out, prompt)
+	b, err := term.ReadPassword(int(c.in.Fd()))
+	fmt.Fprintln(c.out)
+	return b, err
+}
+
+func (c *console) line(prompt string) (string, error) {
+	fmt.Fprint(c.out, prompt)
+	s, err := bufio.NewReader(c.in).ReadString('\n')
+	return strings.TrimSpace(s), err
+}
+
+// ---- pin: remember which approver list this clone started with ----
+
+func pinFile() (string, error) {
+	d, err := userDir()
+	return filepath.Join(d, "pins.json"), err
+}
+
+func readPins() map[string]string {
+	m := map[string]string{}
+	if p, err := pinFile(); err == nil {
+		if b, err := os.ReadFile(p); err == nil {
+			_ = json.Unmarshal(b, &m)
+		}
+	}
+	return m
+}
+
+func pinKey(root string) (string, error) {
+	s, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return strings.TrimSpace(s), err
+}
+
+func setPin(root, genesis string) error {
+	k, err := pinKey(root)
+	if err != nil {
+		return err
+	}
+	m := readPins()
+	m[k] = genesis
+	p, err := pinFile()
+	if err != nil {
+		return err
+	}
+	return writeAtomic(p, encodeJSON(m), 0o600)
+}
+
+func pinProblem(root string, s *State) string {
+	k, err := pinKey(root)
+	if err != nil {
+		return ""
+	}
+	if want := readPins()[k]; want != "" && want != s.Genesis {
+		return "the approver list is not the one you set up in this clone"
+	}
+	return ""
+}
+
+// ---- commands ----
+
+func headState(root string) (*State, error) {
+	if _, err := git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return &State{}, nil // no commits yet
+	}
+	t, err := commitTree(root, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return loadState(t)
+}
+
+func cmdCheck(root string, opts map[string]string) error {
+	var t *Tree
+	var base *State
+	var err error
+	switch {
+	case opts["--base"] != "":
+		head := opts["--head"]
+		if head == "" {
+			head = "HEAD"
+		}
+		if t, err = mergedTree(root, opts["--base"], head); err != nil {
+			return err
+		}
+		var bt *Tree
+		if bt, err = commitTree(root, opts["--base"]); err != nil {
+			return err
+		}
+		base, err = loadState(bt)
+	case opts["--staged"] != "":
+		if t, err = stagedTree(root); err == nil {
+			base, err = headState(root)
+		}
+	default:
+		if t, err = diskTree(root); err == nil {
+			base, err = headState(root)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s, err := loadState(t)
+	if err != nil {
+		return err
+	}
+	problems := s.compare(base)
+	pin := ""
+	if opts["--base"] == "" {
+		pin = pinProblem(root, s)
+	}
+	if !s.Setup && !base.Setup && pin == "" {
+		return errors.New("not set up in this repository; run: rulelock init")
+	}
+	if pin != "" {
+		problems = append(problems, pin)
+	}
+	problems = append(problems, s.Problems...)
+	var fs []Finding
+	if s.Setup {
+		if fs, err = s.findings(t); err != nil {
+			return err
+		}
+	}
+	if len(problems) == 0 && len(fs) == 0 {
+		fmt.Printf("OK: every rule file is the version a person approved (%d files).\n", len(s.known())-1)
+		if opts["--base"] != "" && !base.Setup {
+			fmt.Printf("First-time setup. Check that this approver is really you:\n")
+			for _, a := range s.Config.Approvers {
+				k, _ := parseKeyLine(a.Key)
+				fmt.Printf("  %s  %s\n", visible(a.Name), ssh.FingerprintSHA256(k))
+			}
+		}
+		return nil
+	}
+	fmt.Println("BLOCKED: rule files changed without a person's approval.")
+	for _, p := range problems {
+		fmt.Println("  ! " + visible(p))
+	}
+	for _, f := range fs {
+		fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
+	}
+	fmt.Print("\nPerson: run  rulelock diff  and then  rulelock approve\n" +
+		"Agent:  you cannot approve this. Leave the rule files as they were, or ask the person to review your suggestion.\n")
+	return errNotApproved
+}
+
+func diskFindings(root string) (*Tree, *State, []Finding, error) {
+	t, err := diskTree(root)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	s, err := loadState(t)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !s.Setup {
+		return nil, nil, nil, errors.New("not set up in this repository; run: rulelock init")
+	}
+	fs, err := s.findings(t)
+	return t, s, fs, err
+}
+
+func cmdDiff(root string) error {
+	t, s, fs, err := diskFindings(root)
+	if err != nil {
+		return err
+	}
+	if len(fs) == 0 {
+		fmt.Println("No changes since you last approved.")
+		return nil
+	}
+	st := styleFor(term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "")
+	for _, f := range fs {
+		if err := showFinding(os.Stdout, t, s, f, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cmdApprove(root, reason string) error {
+	t, s, fs, err := diskFindings(root)
+	if err != nil {
+		return err
+	}
+	base, err := headState(root)
+	if err != nil {
+		return err
+	}
+	problems := append(s.compare(base), s.Problems...)
+	if p := pinProblem(root, s); p != "" {
+		problems = append(problems, p)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("the approval history is damaged, so nothing can be approved yet:\n  ! %s\nRestore it from git first: git checkout HEAD -- %s",
+			visible(strings.Join(problems, "\n  ! ")), storeDir)
+	}
+	if len(fs) == 0 {
+		fmt.Println("Nothing to approve.")
+		return nil
+	}
+	key, err := loadPublicKey()
+	if err != nil {
+		return errors.New("you have no approval key on this computer")
+	}
+	if !s.Config.allows(keyLine(key)) {
+		return errors.New("your key is not an approver in this repository")
+	}
+	c, err := openConsole()
+	if err != nil {
+		return err
+	}
+	// Show the change on the terminal itself. Printing it to stdout would let
+	// an agent hide it and leave only the passphrase prompt on screen.
+	st := styleFor(true)
+	for _, f := range fs {
+		if err := showFinding(c.out, t, s, f, st); err != nil {
+			return err
+		}
+	}
+	if reason != "" {
+		fmt.Fprintf(c.out, "Reason: %s\n", visible(reason))
+	} else if reason, err = c.line("Why is this change right? "); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("a reason is required, so later readers know why")
+	}
+	pass, err := c.secret("Passphrase to approve (or Ctrl+C to refuse): ")
+	if err != nil {
+		return err
+	}
+	signer, err := unlockKey(pass)
+	if err != nil {
+		return err
+	}
+	// Sign the text that was shown, held in memory, not whatever is on disk now.
+	if _, err := approveAll(root, s.Config, fs, reason, signer); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Approved %s.\nNow commit it:\n  git add %s\n", count(len(fs), "file"), quoteList(fs))
+	return nil
+}
+
+func approveAll(root string, cfg Config, fs []Finding, reason string, signer ssh.Signer) ([]string, error) {
+	var ids []string
+	for _, f := range fs {
+		raw := encodeJSON(newApproval(cfg, f, reason, signer.PublicKey()))
+		sig, err := signMessage(signer, raw)
+		if err != nil {
+			return nil, err
+		}
+		id := recordID(raw)
+		if f.Now.Kind != kindDeleted {
+			if err := writeAtomic(filepath.Join(root, filepath.FromSlash(textDir), f.Now.Hash()), f.Now.Text, 0o644); err != nil {
+				return nil, err
+			}
+		}
+		// Signature first: a crash in between leaves a stray .sig, which is ignored.
+		name := filepath.Join(root, filepath.FromSlash(approvalsDir), id[:16])
+		if err := writeAtomic(name+".sig", sig, 0o644); err != nil {
+			return nil, err
+		}
+		if err := writeAtomic(name+".json", raw, 0o644); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func quoteList(fs []Finding) string {
+	out := []string{storeDir}
+	for _, f := range fs {
+		if f.Path != configPath {
+			out = append(out, "'"+strings.ReplaceAll(visible(f.Path), "'", `'\''`)+"'")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func count(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+func cmdInit(root string) error {
+	t, err := diskTree(root)
+	if err != nil {
+		return err
+	}
+	s, err := loadState(t)
+	if err != nil {
+		return err
+	}
+	c, err := openConsole()
+	if err != nil {
+		return err
+	}
+	if s.Setup { // a clone of a protected repository: join it, never redo it
+		if len(s.Problems) > 0 {
+			return fmt.Errorf("the approval history is damaged:\n  ! %s", visible(strings.Join(s.Problems, "\n  ! ")))
+		}
+		if p := pinProblem(root, s); p != "" {
+			return errors.New(p)
+		}
+		fmt.Fprintln(c.out, "This repository is already protected. Its approvers are:")
+		for _, a := range s.Config.Approvers {
+			k, _ := parseKeyLine(a.Key)
+			fmt.Fprintf(c.out, "  %s  %s\n", visible(a.Name), ssh.FingerprintSHA256(k))
+		}
+		if err := setPin(root, s.Genesis); err != nil {
+			return err
+		}
+		return installHooks(root, c.out)
+	}
+	paths, err := rulePaths(t, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Rule files found: %d\n", len(paths))
+	var fs []Finding
+	for _, p := range paths {
+		now, err := t.Content(p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.out, "  %s  (%s)\n", visible(p), count(len(splitLines(now.Text)), "line"))
+		fs = append(fs, Finding{Path: p, Now: now})
+	}
+	fmt.Fprintln(c.out, "Their current text becomes your approved starting point.")
+	fmt.Fprintln(c.out)
+
+	var pass []byte
+	if _, err := loadPublicKey(); err != nil {
+		fmt.Fprintf(c.out, "Choose a passphrase (at least %d characters). Only you should know it.\nNever type it into a chat with an agent.\n", minPassphrase)
+		if pass, err = c.secret("New passphrase: "); err != nil {
+			return err
+		}
+		again, err := c.secret("Same again: ")
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(pass, again) {
+			return errors.New("the two passphrases are different")
+		}
+		if _, err := createKey(pass); err != nil {
+			return err
+		}
+	} else if pass, err = c.secret("Your rulelock passphrase: "); err != nil {
+		return err
+	}
+	signer, err := unlockKey(pass)
+	if err != nil {
+		return err
+	}
+	name, _ := git(root, "config", "user.name")
+	if name = strings.TrimSpace(name); name == "" {
+		name = "approver"
+	}
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	cfg := Config{Version: 1, Repo: hex.EncodeToString(id), Approvers: []Approver{{Name: name, Key: keyLine(signer.PublicKey())}}}
+	raw := encodeJSON(cfg)
+	if err := writeAtomic(filepath.Join(root, filepath.FromSlash(configPath)), raw, 0o644); err != nil {
+		return err
+	}
+	// Keep git from changing line endings in signed files.
+	if err := writeAtomic(filepath.Join(root, storeDir, ".gitattributes"), []byte("* -text\n"), 0o644); err != nil {
+		return err
+	}
+	fs = append([]Finding{{Path: configPath, Now: Content{Kind: kindFile, Text: raw}}}, fs...)
+	ids, err := approveAll(root, cfg, fs, "Starting point", signer)
+	if err != nil {
+		return err
+	}
+	if err := setPin(root, ids[0]); err != nil {
+		return err
+	}
+	if err := installHooks(root, c.out); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Protected. Now commit it:\n  git add %s\n", quoteList(fs))
+	return nil
+}
+
+func cmdLog(root string) error {
+	t, s, _, err := diskFindings(root)
+	if err != nil {
+		return err
+	}
+	_ = t
+	rs := make([]*Record, 0, len(s.Records))
+	for _, r := range s.Records {
+		rs = append(rs, r)
+	}
+	sort.Slice(rs, func(i, j int) bool {
+		return rs[i].Time > rs[j].Time || rs[i].Time == rs[j].Time && rs[i].ID < rs[j].ID
+	})
+	current := map[string]bool{}
+	for _, h := range s.Heads {
+		for _, id := range h {
+			current[id] = true
+		}
+	}
+	for _, r := range rs {
+		state := "replaced"
+		if current[r.ID] {
+			state = "current"
+		}
+		who := r.Approver
+		for _, a := range s.Config.Approvers {
+			if a.Key == r.signer {
+				who = a.Name
+			}
+		}
+		fmt.Printf("%s  %-8s  %s\n    %s\n    by %s", day(r.Time), state, visible(r.Path), visible(r.Reason), visible(who))
+		for _, old := range r.Replaces {
+			if o := s.Records[old]; o != nil {
+				fmt.Printf(", replacing %s (%s)", old[:8], visible(o.Reason))
+			}
+		}
+		fmt.Printf("  [%s]\n", r.ID[:8])
+	}
+	for _, p := range s.Problems {
+		fmt.Println("! " + visible(p))
+	}
+	if len(s.Problems) > 0 {
+		return errNotApproved
+	}
+	return nil
+}
+
+// ---- git hooks ----
+
+const hookMark = "# rulelock hook"
+
+var hookNames = []string{"pre-commit", "pre-merge-commit"}
+
+func hooksDir(root string) (string, error) {
+	s, err := git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	return strings.TrimSpace(s), err
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func installHooks(root string, w io.Writer) error {
+	if s, _ := git(root, "config", "core.hooksPath"); strings.TrimSpace(s) != "" {
+		fmt.Fprintf(w, "Your git hooks are managed by another tool (%s), so I left them alone.\nAdd this line to its pre-commit hook:\n  rulelock check --staged\n", visible(strings.TrimSpace(s)))
+		return nil
+	}
+	dir, err := hooksDir(root)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	q := shellQuote(filepath.ToSlash(exe))
+	for _, h := range hookNames {
+		p := filepath.Join(dir, h)
+		saved := p + ".before-rulelock"
+		if b, err := os.ReadFile(p); err == nil && !bytes.Contains(b, []byte(hookMark)) {
+			if _, err := os.Lstat(saved); err == nil {
+				return fmt.Errorf("%s already exists; move it away first", saved)
+			}
+			if err := os.Rename(p, saved); err != nil { // keeps bytes and mode
+				return err
+			}
+		}
+		// If the program is missing, block the commit. A guard that silently
+		// stops working is worse than none.
+		body := "#!/bin/sh\n" + hookMark + "\n" +
+			"if [ ! -x " + q + " ]; then echo 'rulelock is missing, so rule files cannot be checked. Reinstall it, or delete this hook.' >&2; exit 1; fi\n" +
+			q + " check --staged >&2 || exit 1\n" +
+			"old=\"$0.before-rulelock\"\nif [ -x \"$old\" ]; then exec \"$old\" \"$@\"; fi\nexit 0\n"
+		if err := writeAtomic(p, []byte(body), 0o755); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(w, "Commit check installed.")
+	return nil
+}
+
+func uninstallHooks(root string) error {
+	dir, err := hooksDir(root)
+	if err != nil {
+		return err
+	}
+	for _, h := range hookNames {
+		p := filepath.Join(dir, h)
+		if b, err := os.ReadFile(p); err != nil || !bytes.Contains(b, []byte(hookMark)) {
+			continue
+		}
+		if err := os.Remove(p); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(p + ".before-rulelock"); err == nil {
+			if err := os.Rename(p+".before-rulelock", p); err != nil {
+				return err
+			}
+		}
+	}
+	fmt.Println("Commit check removed and your own hooks restored. Approvals stay in " + storeDir + "/.")
+	return nil
+}
