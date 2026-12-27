@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "repo": "9b159649223facf40dc71f30c9d299a8",
+  "path": ".ruleseal/config.json",
+  "kind": "file",
+  "sha256": "0051ca1418d7d75ef9c4ce0c2354e3c07d83ba71a39a6a952f16b38ea484bf5d",
+  "replaces": [],
+  "reason": "Starting point",
+  "approver": "SHA256:zRGiZivQcrxoug4khRL8AAqK7Z9xHUkE877WoDSN0DE",
+  "time": "2026-12-27T13:46:28Z"
+}
