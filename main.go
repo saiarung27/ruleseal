@@ -407,7 +407,7 @@ func cmdApprove(root, reason string, ids []string) error {
 		return err
 	}
 	for _, w := range used {
-		_ = os.Remove(filepath.Join(dir, w.id+".json"))
+		_ = remove(filepath.Join(dir, w.id+".json"))
 	}
 	return nil
 }

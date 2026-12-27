@@ -256,6 +256,18 @@ func checks() {
 	out = git("show", "HEAD:AGENTS.md")
 	report(out == strings.ReplaceAll(weak, "\r\n", "\n"), "the next commit repairs the branch", out)
 
+	// A program without good manners holds the rule file for a while. Files opened
+	// this way cannot be moved or deleted on Windows.
+	write("AGENTS.md", weak+"Lesson held\r\n")
+	if f, err := os.Open(rulesFile); err == nil {
+		time.AfterFunc(1500*time.Millisecond, func() { f.Close() })
+	}
+	out, err = run(repo, tool, "park")
+	report(err == nil && read(rulesFile) == weak && len(kept([]string{"Lesson held"})) == 0, "a rule file that another program has open", out)
+	if out, err = run(repo, tool, "queue"); err != nil {
+		report(false, "ruleseal queue", out)
+	}
+
 	manyAgents()
 	editsWhilePutBack(rulesFile)
 

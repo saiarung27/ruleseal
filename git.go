@@ -137,7 +137,8 @@ func (t *Tree) blob(oid string) ([]byte, error) {
 }
 
 func readSmall(name string) ([]byte, error) {
-	f, err := os.Open(name)
+	var f *os.File
+	err := patiently(func() (err error) { f, err = os.Open(name); return err })
 	if err != nil {
 		return nil, err
 	}
@@ -641,7 +642,7 @@ func writeAtomic(name string, data []byte, mode os.FileMode) error {
 		err = os.Chmod(f.Name(), mode)
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), name)
+		err = move(f.Name(), name)
 	}
 	if err != nil {
 		return err

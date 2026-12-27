@@ -55,6 +55,20 @@ func contentAt(full string) (Content, error) {
 	return t.Content(filepath.Base(full))
 }
 
+// patiently tries again while another program has the file open. On Windows an
+// editor, a virus scanner or another ruleseal can be in the way for a moment.
+func patiently(do func() error) error {
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if err := do(); err == nil || !inUse(err) || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+func move(from, to string) error { return patiently(func() error { return os.Rename(from, to) }) }
+
+func remove(name string) error { return patiently(func() error { return os.Remove(name) }) }
+
 func same(a, b Content) bool { return a.Kind == b.Kind && a.Hash() == b.Hash() }
 
 // replace puts text into a rule file that held seen when it was last read. An
@@ -69,21 +83,11 @@ func replace(root, p string, seen, to Content, save func(Content) error) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	var aside []string
-	// .git can be on another disk, where files cannot be moved in one step. On
-	// Windows a program that has the file open can be in the way for a moment.
-	for try := 0; ; try++ {
-		if aside, err = swap(dir, full, to); err == nil {
-			break
-		}
-		if dir != filepath.Dir(full) {
-			dir = filepath.Dir(full)
-			continue
-		}
-		if try > 20 {
+	aside, err := swap(dir, full, to)
+	if err != nil { // .git can be on another disk, where files cannot be moved in one step
+		if aside, err = swap(filepath.Dir(full), full, to); err != nil {
 			return fmt.Errorf("cannot replace %s: %w", visible(p), err)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	for _, name := range aside {
 		old, err := contentAt(name)
@@ -94,9 +98,9 @@ func replace(root, p string, seen, to Content, save func(Content) error) error {
 			}
 		}
 		if err != nil {
-			return errors.Join(err, os.Rename(name, full))
+			return errors.Join(err, move(name, full))
 		}
-		if err := os.Remove(name); err != nil {
+		if err := remove(name); err != nil {
 			return err
 		}
 	}
@@ -127,13 +131,13 @@ func swap(dir, full string, to Content) (aside []string, err error) {
 	}
 	if to.Kind != kindDeleted && exchange(next, full) == nil {
 		old := scratch.Name() + ".old"
-		return []string{old}, os.Rename(next, old)
+		return []string{old}, move(next, old)
 	}
 	// No such call here, or no old file. Move the old one away, then put the new
 	// one where nothing is. If an agent was faster, move its file away as well.
 	for n := 0; ; n++ {
 		old := fmt.Sprintf("%s.old%d", scratch.Name(), n)
-		if err = os.Rename(full, old); err == nil {
+		if err = move(full, old); err == nil {
 			aside = append(aside, old)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			break
@@ -143,8 +147,8 @@ func swap(dir, full string, to Content) (aside []string, err error) {
 		}
 		if to.Kind == kindSymlink {
 			err = os.Symlink(filepath.FromSlash(string(to.Text)), full)
-		} else if err = os.Link(next, full); err != nil && !errors.Is(err, os.ErrExist) {
-			err = os.Rename(next, full) // this disk has no second names for files
+		} else if err = patiently(func() error { return os.Link(next, full) }); err != nil && !errors.Is(err, os.ErrExist) {
+			err = move(next, full) // this disk has no second names for files
 		}
 		if err == nil {
 			return aside, nil
@@ -157,7 +161,7 @@ func swap(dir, full string, to Content) (aside []string, err error) {
 		return nil, err
 	}
 	if _, e := os.Lstat(full); errors.Is(e, os.ErrNotExist) && len(aside) == 1 {
-		return nil, errors.Join(err, os.Rename(aside[0], full))
+		return nil, errors.Join(err, move(aside[0], full))
 	}
 	return aside, nil // the newest text is in full; the caller saves the others
 }

@@ -112,7 +112,7 @@ func enqueue(root string, t *Tree, s *State, f Finding, draft bool) error {
 		return err
 	}
 	if replaces != "" && replaces != w.id {
-		if err := os.Remove(filepath.Join(dir, replaces+".json")); !errors.Is(err, os.ErrNotExist) {
+		if err := remove(filepath.Join(dir, replaces+".json")); !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -161,7 +161,7 @@ func waiting(root string, t *Tree, s *State) (out []Waiting, bad []string, err e
 			}
 		}
 		if one && s.isCurrent(w.Path, w.content()) {
-			_ = os.Remove(name)
+			_ = remove(name)
 			continue
 		}
 		w.id = id
@@ -179,7 +179,8 @@ func readWaiting(name string) (w Waiting, err error) {
 	if !fi.Mode().IsRegular() || fi.Size() > 2*maxFile {
 		return w, errTooLarge
 	}
-	b, err := os.ReadFile(name)
+	var b []byte
+	err = patiently(func() (err error) { b, err = os.ReadFile(name); return err })
 	if err != nil {
 		return w, err
 	}
@@ -709,7 +710,7 @@ func cmdQueue(root string, args []string) error {
 			return err
 		}
 		fmt.Printf("Dropped the suggestion for %s.\n", visible(w.Path))
-		return os.Remove(filepath.Join(dir, w.id+".json"))
+		return remove(filepath.Join(dir, w.id+".json"))
 	}
 	// A person relies on this, so it must never say that all
 	// is well when it is not.
@@ -897,7 +898,7 @@ func (w Waiting) take(root string, t *Tree, s *State) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, w.id+".json")); err != nil {
+	if err := remove(filepath.Join(dir, w.id+".json")); err != nil {
 		return err
 	}
 	fmt.Printf("%s now has the suggested text. Edit it if you like. Nothing is approved yet. Next:  ruleseal approve\n", visible(w.Path))
