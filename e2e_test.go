@@ -654,3 +654,90 @@ func TestHistoryCannotLoseALink(t *testing.T) {
 	r.ok("git", "commit", "-qnm", "hide a step") // nothing earlier to compare with now
 	r.blocked("an earlier approval of AGENTS.md is missing", bin, "check")
 }
+
+// ---- answers given in FAQ.md ----
+
+func TestFAQSquashAndRebaseKeepApprovals(t *testing.T) {
+	r := protected(t)
+	r.ok("git", "checkout", "-qb", "feature")
+	r.write("app.go", "package app\n\nvar z = 1\n")
+	r.ok("git", "commit", "-qam", "code")
+	r.write("AGENTS.md", weak)
+	r.approve("agreed")
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "rules")
+	r.ok("git", "checkout", "-q", "main")
+	r.write("other.txt", "x\n")
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "main moved on")
+
+	r.ok("git", "checkout", "-qb", "rebased", "feature")
+	r.ok("git", "rebase", "-q", "main")
+	r.ok(bin, "check", "--base", "main", "--head", "rebased")
+
+	r.ok("git", "checkout", "-q", "main")
+	r.ok("git", "merge", "-q", "--squash", "feature")
+	r.ok("git", "commit", "-qm", "squashed")
+	r.ok(bin, "check")
+}
+
+func TestFAQTeammateWithSSHKeygenKey(t *testing.T) {
+	r := protected(t)
+	mate := &repo{t, r.dir, t.TempDir()}
+	key := filepath.Join(mate.home, "approver_key")
+	mate.ok("ssh-keygen", "-q", "-t", "ed25519", "-N", "teammate passphrase", "-C", "maya", "-f", key)
+	pub, _ := os.ReadFile(key + ".pub")
+	var cfg Config
+	json.Unmarshal([]byte(r.read(".ruleseal/config.json")), &cfg)
+	cfg.Approvers = append(cfg.Approvers, Approver{"Maya", strings.TrimSpace(string(pub))})
+	r.write(".ruleseal/config.json", string(encodeJSON(cfg)))
+	r.approve("add Maya")
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "add Maya")
+	r.write("AGENTS.md", weak)
+	if out, code := mate.terminal([]string{"teammate passphrase"}, "approve", "-m", "Maya agrees"); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "by Maya")
+	if out := r.ok(bin, "log"); !strings.Contains(out, "by Maya") {
+		t.Fatal(out)
+	}
+}
+
+func TestFAQLostPassphraseStartsOver(t *testing.T) {
+	r := protected(t)
+	r.ok("git", "checkout", "-qb", "reset")
+	os.RemoveAll(filepath.Join(r.dir, ".ruleseal"))
+	os.Remove(filepath.Join(r.home, "approver_key"))
+	os.Remove(filepath.Join(r.home, "approver_key.pub"))
+	if out, code := r.terminal([]string{"a brand new secret", "a brand new secret"}, "init"); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", "-A")
+	r.blocked("removed or replaced", "git", "commit", "-qm", "new key") // on purpose
+	r.ok("git", "commit", "-qnm", "new key")
+	r.ok(bin, "check")
+	r.blocked("removed or replaced", bin, "check", "--base", "main", "--head", "reset")
+}
+
+func TestFAQOtherHookManagersAreLeftAlone(t *testing.T) {
+	r := empty(t)
+	r.write("AGENTS.md", rules)
+	r.write(".husky/pre-commit", "echo husky\n")
+	r.ok("git", "config", "core.hooksPath", ".husky")
+	out, code := r.terminal([]string{pass, pass}, "init")
+	if code != 0 || !strings.Contains(out, "ruleseal check --staged") || r.read(".husky/pre-commit") != "echo husky\n" {
+		t.Fatal(out)
+	}
+}
+
+func TestFAQRemovingItCompletely(t *testing.T) {
+	r := protected(t)
+	r.ok(bin, "uninstall")
+	r.ok("git", "rm", "-rq", ".ruleseal")
+	r.ok("git", "commit", "-qm", "stop using ruleseal")
+	if r.read("AGENTS.md") != rules {
+		t.Fatal("rule file was changed")
+	}
+}

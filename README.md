@@ -37,7 +37,13 @@ On a pull request, run `ruleseal check --base <base branch> --head <branch>`. It
 
 `.ruleseal/` holds one small file per approval, its signature, and the approved text. You can read them all. Signatures use OpenSSH's format, so `ssh-keygen -Y verify` can check them without this program. Your key stays outside the repository and always needs its passphrase.
 
-Read [LIMITS.md](LIMITS.md) before you rely on it.
+## Why not just use GPG-signed commits?
+
+Use both. A signed commit shows whose key made the commit. It doesn't show that anyone approved a rule change inside it, and GPG usually remembers your passphrase for a few minutes, so an agent on your computer could sign a commit in that time.
+
+ruleseal signs the exact text of each rule file, shows you the change first, and asks for your passphrase every time. The signing itself is standard OpenSSH, not new cryptography.
+
+More answers are in the [FAQ](FAQ.md). Read [LIMITS.md](LIMITS.md) before you rely on it.
 
 ## Test it
 
