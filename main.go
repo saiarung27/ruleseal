@@ -2,18 +2,14 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -30,12 +26,14 @@ const usage = `ruleseal: agents can suggest changes to their rules, only you can
   ruleseal check                is every rule file the version you approved?
   ruleseal diff                 show what changed since you approved it
   ruleseal approve [-m reason]  read the change, then sign it with your passphrase
+  ruleseal queue                rule changes left out of commits, waiting for you
   ruleseal log                  every approval, with its reason and what it replaced
   ruleseal key                  make your key, or show the line to send to an approver
   ruleseal add-approver NAME KEY   let someone else approve too (or a backup for you)
   ruleseal uninstall            remove the git hooks and restore yours
 
   ruleseal check --staged                 check what is about to be committed
+      --park                              leave unapproved rule changes out of it
   ruleseal check --base main [--head X]   check a pull request against its base
       --trust SHA256:...                  the fingerprint of the person who set it up
 `
@@ -76,8 +74,18 @@ func run(args []string) error {
 		}
 		return cmdAddApprover(root, args[1], strings.Join(args[2:], " "))
 	}
+	if args[0] == "queue" {
+		if len(args) != 1 && (len(args) != 3 || args[1] != "take" && args[1] != "drop") {
+			return errors.New("usage: ruleseal queue, ruleseal queue take ID, or ruleseal queue drop ID")
+		}
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		return cmdQueue(root, args[1:])
+	}
 	opts := map[string]string{}
-	allowed := map[string][]string{"check": {"--staged", "--base", "--head", "--trust"}, "approve": {"-m"}}[args[0]]
+	allowed := map[string][]string{"check": {"--staged", "--park", "--base", "--head", "--trust"}, "approve": {"-m"}}[args[0]]
 	for i := 1; i < len(args); i++ {
 		ok := false
 		for _, a := range allowed {
@@ -86,7 +94,7 @@ func run(args []string) error {
 		if !ok {
 			return fmt.Errorf("unknown option %q\n\n%s", args[i], usage)
 		}
-		if args[i] == "--staged" {
+		if args[i] == "--staged" || args[i] == "--park" {
 			opts[args[i]] = "yes"
 			continue
 		}
@@ -95,6 +103,9 @@ func run(args []string) error {
 		}
 		opts[args[i]] = args[i+1]
 		i++
+	}
+	if opts["--park"] != "" && opts["--staged"] == "" {
+		return errors.New("--park only works together with --staged")
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -137,109 +148,6 @@ func buildVersion() string {
 		v += ", " + bi.GoVersion
 	}
 	return v
-}
-
-// ---- terminal: approval always talks to the real terminal, never to pipes ----
-
-type console struct{ in, out *os.File }
-
-func openConsole() (*console, error) {
-	no := errors.New("approving needs a person at a terminal")
-	if runtime.GOOS == "windows" {
-		in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
-		if err != nil {
-			return nil, no
-		}
-		out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
-		if err != nil {
-			return nil, no
-		}
-		return &console{in, out}, nil
-	}
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, no
-	}
-	return &console{f, f}, nil
-}
-
-func (c *console) secret(prompt string) ([]byte, error) {
-	fmt.Fprint(c.out, prompt)
-	b, err := term.ReadPassword(int(c.in.Fd()))
-	fmt.Fprintln(c.out)
-	return b, err
-}
-
-func (c *console) line(prompt string) (string, error) {
-	fmt.Fprint(c.out, prompt)
-	s, err := bufio.NewReader(c.in).ReadString('\n')
-	return strings.TrimSpace(s), err
-}
-
-// ---- pin: remember which approver list this clone started with ----
-
-func pinFile() (string, error) {
-	d, err := userDir()
-	return filepath.Join(d, "pins.json"), err
-}
-
-func readPins() (map[string]string, error) {
-	m := map[string]string{}
-	p, err := pinFile()
-	if err != nil {
-		return nil, err
-	}
-	b, err := os.ReadFile(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return m, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("%s is damaged: %v", p, err)
-	}
-	return m, nil
-}
-
-func pinKey(root string) (string, error) {
-	s, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	return strings.TrimSpace(s), err
-}
-
-func setPin(root, genesis string) error {
-	k, err := pinKey(root)
-	if err != nil {
-		return err
-	}
-	m, err := readPins()
-	if err != nil {
-		return err
-	}
-	m[k] = genesis
-	p, err := pinFile()
-	if err != nil {
-		return err
-	}
-	return writeAtomic(p, encodeJSON(m), 0o600)
-}
-
-// pinProblem compares this clone with what the person confirmed in it. If that
-// cannot be read, it is a problem too: failing open would hide a swap.
-func pinProblem(root string, s *State) (problem string, pinned bool) {
-	k, err := pinKey(root)
-	if err != nil {
-		return err.Error(), false
-	}
-	m, err := readPins()
-	if err != nil {
-		return "cannot tell whether the approvers are still yours: " + err.Error(), false
-	}
-	want := m[k]
-	if want != "" && want != s.Genesis {
-		return "the approver list is not the one you set up in this clone", true
-	}
-	return "", want != ""
 }
 
 // ---- commands ----
@@ -300,6 +208,9 @@ func cmdCheck(root string, opts map[string]string) error {
 	if pin != "" {
 		problems = append(problems, pin)
 	}
+	if opts["--base"] == "" && s.unfinished(root, base) {
+		return errors.New(startAgain)
+	}
 	problems = append(problems, s.Problems...)
 	if t.disk {
 		if p := ignoredStorePath(root); p != "" {
@@ -325,6 +236,26 @@ func cmdCheck(root string, opts map[string]string) error {
 		printNotes(os.Stdout, notes)
 		return nil
 	}
+	stuck := ""
+	if opts["--park"] != "" && len(problems) == 0 {
+		var parked []Finding
+		if parked, stuck, err = park(root, t, s, fs); err != nil {
+			return err
+		}
+		if len(parked) > 0 {
+			empty, err := nothingLeft(root)
+			if err != nil {
+				return err
+			}
+			if err := printParked(os.Stdout, s, t, parked, empty); err != nil {
+				return err
+			}
+			if empty {
+				return errNotApproved // git would make an empty commit
+			}
+			return nil
+		}
+	}
 	fmt.Println("BLOCKED: rule files changed without a person's approval.")
 	for _, p := range problems {
 		fmt.Println("  ! " + visible(p))
@@ -333,9 +264,30 @@ func cmdCheck(root string, opts map[string]string) error {
 		fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
 	}
 	printNotes(os.Stdout, notes)
+	if stuck != "" {
+		fmt.Printf("\nThe change could not be left out, because %s.\n", stuck)
+		printWayBack(os.Stdout, s, fs)
+	}
 	fmt.Print("\nPerson: run  ruleseal diff  and then  ruleseal approve\n" +
 		"Agent:  you cannot approve this. Leave the rule files as they were, or ask the person to review your suggestion.\n")
 	return errNotApproved
+}
+
+// printWayBack gives the exact commands that put the approved rules back, so an
+// agent can go on without a person.
+func printWayBack(w io.Writer, s *State, fs []Finding) {
+	fmt.Fprintln(w, "To go on without the change, put the approved version back:")
+	for _, f := range fs {
+		p := shellQuote(visible(f.Path))
+		switch {
+		case len(f.Old) == 0:
+			fmt.Fprintf(w, "  git rm --cached -- %s\n", p)
+		case len(f.Old) == 1 && s.Records[f.Old[0]].Kind == kindFile:
+			fmt.Fprintf(w, "  cp %s/%s %s && git add -- %s\n", textDir, s.Records[f.Old[0]].SHA256, p, p)
+		default:
+			fmt.Fprintf(w, "  %s needs a person: it has no single approved version\n", visible(f.Path))
+		}
+	}
 }
 
 func printNotes(w io.Writer, notes []string) {
@@ -415,17 +367,22 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	if err != nil {
 		return err
 	}
+	if s.unfinished(root, base) {
+		return errors.New(startAgain)
+	}
 	problems := append(s.compare(base), s.Problems...)
 	if p, _ := pinProblem(root, s); p != "" {
 		problems = append(problems, p)
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("the approval history is damaged, so nothing can be approved yet:\n  ! %s\nRestore it from git first: git checkout HEAD -- %s",
-			visible(strings.Join(problems, "\n  ! ")), storeDir)
+		return damaged(problems)
 	}
 	if len(fs) == 0 {
 		fmt.Println("Nothing to approve.")
 		return nil
+	}
+	if err := refused(fs); err != nil {
+		return err
 	}
 	if err := storeWritable(root); err != nil {
 		return err
@@ -481,6 +438,14 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	return nil
 }
 
+func damaged(problems []string) error {
+	out := "the approval history is damaged, so nothing can be approved yet:"
+	for _, p := range problems {
+		out += "\n  ! " + visible(p)
+	}
+	return errors.New(out + "\nRestore it from git first: git checkout HEAD -- " + storeDir)
+}
+
 func approveAll(root string, cfg Config, fs []Finding, reason string, signer ssh.Signer) ([]string, error) {
 	var ids []string
 	for _, f := range fs {
@@ -534,13 +499,25 @@ func cmdInit(root string) error {
 	if err != nil {
 		return err
 	}
+	base, err := headState(root)
+	if err != nil {
+		return err
+	}
+	// Anything that could stop the setup is checked before the first question,
+	// so a refused setup changes nothing.
+	if err := hooksReady(root); err != nil {
+		return err
+	}
+	if s.unfinished(root, base) {
+		return errors.New(startAgain)
+	}
 	c, err := openConsole()
 	if err != nil {
 		return err
 	}
 	if s.Setup { // a clone of a protected repository: join it, never redo it
 		if len(s.Problems) > 0 {
-			return fmt.Errorf("the approval history is damaged:\n  ! %s", visible(strings.Join(s.Problems, "\n  ! ")))
+			return damaged(s.Problems)
 		}
 		if p, _ := pinProblem(root, s); p != "" {
 			return errors.New(p)
@@ -573,7 +550,12 @@ func cmdInit(root string) error {
 			return err
 		}
 		fmt.Fprintf(c.out, "  %s  (%s)\n", visible(p), count(len(splitLines(now.Text)), "line"))
-		fs = append(fs, Finding{Path: p, Now: now})
+		f := Finding{Path: p, Now: now}
+		f.Refuse = f.refusal("")
+		fs = append(fs, f)
+	}
+	if err := refused(fs); err != nil {
+		return err
 	}
 	printNotes(c.out, notes)
 	fmt.Fprintln(c.out, "Their current text becomes your approved starting point.")
@@ -668,6 +650,9 @@ func cmdKey() error {
 			return err
 		}
 	}
+	if err := privateKeyExists(); err != nil {
+		return err
+	}
 	fmt.Printf("Send this line to an approver. It is safe to share.\n\n%s\n\nFingerprint, to compare with them: %s\nYour key file: %s (never share this one)\n",
 		keyLine(key), ssh.FingerprintSHA256(key), p)
 	return nil
@@ -708,11 +693,10 @@ func cmdAddApprover(root, name, line string) error {
 }
 
 func cmdLog(root string) error {
-	t, s, _, err := diskFindings(root)
+	_, s, _, err := diskFindings(root)
 	if err != nil {
 		return err
 	}
-	_ = t
 	rs := make([]*Record, 0, len(s.Records))
 	for _, r := range s.Records {
 		rs = append(rs, r)
@@ -751,119 +735,5 @@ func cmdLog(root string) error {
 	if len(s.Problems) > 0 {
 		return errNotApproved
 	}
-	return nil
-}
-
-// ---- git hooks ----
-
-const hookMark = "# ruleseal hook"
-
-var hookNames = []string{"pre-commit", "pre-merge-commit"}
-
-// hooksDirs returns this repository's own hooks folder and the one git really
-// uses. They differ when core.hooksPath is set, often to a folder shared by many
-// repositories, which this program must never write to.
-func hooksDirs(root string) (own, used string, err error) {
-	common, err := pinKey(root)
-	if err != nil {
-		return "", "", err
-	}
-	used, err = git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
-	return filepath.Join(common, "hooks"), filepath.Clean(strings.TrimSpace(used)), err
-}
-
-func hookBody(q string) string {
-	// If the program is missing, block the commit. A guard that silently stops
-	// working is worse than none.
-	return "#!/bin/sh\n" + hookMark + "\n" +
-		"if [ ! -x " + q + " ]; then echo 'ruleseal is missing, so rule files cannot be checked. Reinstall it, or delete this hook.' >&2; exit 1; fi\n" +
-		q + " check --staged >&2 || exit 1\n" +
-		"old=\"$0.before-ruleseal\"\nif [ -x \"$old\" ]; then exec \"$old\" \"$@\"; fi\nexit 0\n"
-}
-
-var hookProgram = regexp.MustCompile(`(?m)^if \[ ! -x (.+?) \]; then echo `)
-
-// unedited reports whether a hook is exactly what this program wrote. If a
-// person added lines to it, it is theirs now and is never replaced or deleted.
-func unedited(b []byte) bool {
-	m := hookProgram.FindSubmatch(b)
-	return m != nil && string(b) == hookBody(string(m[1]))
-}
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-func installHooks(root string, w io.Writer) error {
-	dir, used, err := hooksDirs(root)
-	if err != nil {
-		return err
-	}
-	if dir != used {
-		if fi, err := os.Stat(used); err != nil || !fi.IsDir() {
-			fmt.Fprintf(w, "Git hooks are switched off here (core.hooksPath is %s), so commits will NOT be checked.\n", visible(used))
-			return nil
-		}
-		fmt.Fprintf(w, "Your git hooks are managed in another folder (%s), so I left them alone.\nCommits are NOT checked until you add this line to its pre-commit hook:\n  ruleseal check --staged\n", visible(used))
-		return nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	for _, h := range hookNames {
-		p := filepath.Join(dir, h)
-		saved := p + ".before-ruleseal"
-		b, err := os.ReadFile(p)
-		switch {
-		case err == nil && bytes.Contains(b, []byte(hookMark)) && !unedited(b):
-			fmt.Fprintf(w, "You have edited the %s hook, so I left it as it is.\n", h)
-			continue
-		case err == nil && !unedited(b):
-			if _, err := os.Lstat(saved); err == nil {
-				return fmt.Errorf("%s already exists; move it away first", saved)
-			}
-			if err := os.Rename(p, saved); err != nil { // keeps bytes and mode
-				return err
-			}
-		}
-		if err := writeAtomic(p, []byte(hookBody(shellQuote(filepath.ToSlash(exe)))), 0o755); err != nil {
-			return err
-		}
-	}
-	fmt.Fprintln(w, "Commit check installed.")
-	return nil
-}
-
-func uninstallHooks(root string) error {
-	dir, used, err := hooksDirs(root)
-	if err != nil {
-		return err
-	}
-	var kept []string
-	for _, h := range hookNames {
-		p := filepath.Join(dir, h)
-		b, err := os.ReadFile(p)
-		if err != nil || !bytes.Contains(b, []byte(hookMark)) {
-			continue
-		}
-		if !unedited(b) {
-			kept = append(kept, p)
-			continue
-		}
-		if err := os.Remove(p); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(p + ".before-ruleseal"); err == nil {
-			if err := os.Rename(p+".before-ruleseal", p); err != nil {
-				return err
-			}
-		}
-	}
-	if dir != used {
-		fmt.Printf("Your hooks are managed in %s. I did not touch that folder. If you added a ruleseal line there, remove it yourself.\n", visible(used))
-	}
-	if len(kept) > 0 {
-		return fmt.Errorf("you have edited these hooks, so I left them alone; remove the ruleseal lines yourself:\n  %s", strings.Join(kept, "\n  "))
-	}
-	fmt.Println("Commit check removed and your own hooks restored. Approvals stay in " + storeDir + "/.")
 	return nil
 }

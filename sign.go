@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -50,7 +51,10 @@ func signMessage(s ssh.Signer, msg []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body := append([]byte(sigMagic), ssh.Marshal(sigBody{1, s.PublicKey().Marshal(), sigNamespace, "", "sha512", ssh.Marshal(sig)})...)
+	return armor(append([]byte(sigMagic), ssh.Marshal(sigBody{1, s.PublicKey().Marshal(), sigNamespace, "", "sha512", ssh.Marshal(sig)})...)), nil
+}
+
+func armor(body []byte) []byte {
 	enc := base64.StdEncoding.EncodeToString(body)
 	var b strings.Builder
 	b.WriteString("-----BEGIN SSH SIGNATURE-----\n")
@@ -59,14 +63,23 @@ func signMessage(s ssh.Signer, msg []byte) ([]byte, error) {
 		enc = enc[70:]
 	}
 	b.WriteString(enc + "\n-----END SSH SIGNATURE-----\n")
-	return []byte(b.String()), nil
+	return []byte(b.String())
 }
+
+// noSpace drops the only thing that may differ between two readings of the same
+// signature file: where its lines end.
+func noSpace(b []byte) string { return strings.Join(strings.Fields(string(b)), "") }
 
 // verifyMessage returns the key that signed msg.
 func verifyMessage(msg, armored []byte) (ssh.PublicKey, error) {
 	bad := errors.New("signature is not valid")
 	block, _ := pem.Decode(armored)
 	if block == nil || block.Type != "SSH SIGNATURE" || !bytes.HasPrefix(block.Bytes, []byte(sigMagic)) {
+		return nil, bad
+	}
+	// Nothing but the signature may be in the file, or people could take other
+	// text next to it for signed text.
+	if noSpace(armored) != noSpace(armor(block.Bytes)) {
 		return nil, bad
 	}
 	var body sigBody
@@ -81,7 +94,7 @@ func verifyMessage(msg, armored []byte) (ssh.PublicKey, error) {
 		return nil, bad
 	}
 	var sig ssh.Signature
-	if err := ssh.Unmarshal(body.Signature, &sig); err != nil {
+	if err := ssh.Unmarshal(body.Signature, &sig); err != nil || len(sig.Rest) > 0 {
 		return nil, bad
 	}
 	if err := key.Verify(signedBytes(msg), &sig); err != nil {
@@ -135,6 +148,37 @@ func loadPublicKey() (ssh.PublicKey, error) {
 	return parseKeyLine(string(b))
 }
 
+// privateKeyExists catches a computer that only has the public half, which
+// looks like a working key until the first approval.
+func privateKeyExists() error {
+	p, err := keyPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(p); err != nil {
+		return fmt.Errorf("your private key is missing from %s, so you cannot approve anything here.\nCopy it from the computer where you made it. If it is lost, move %s.pub away and run: ruleseal key", p, p)
+	}
+	return nil
+}
+
+// tighten takes permissions away from other people on this computer.
+func tighten(p string, drop os.FileMode) error {
+	if runtime.GOOS == "windows" { // permissions work differently there
+		return nil
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&drop == 0 {
+		return nil
+	}
+	if err := os.Chmod(p, fi.Mode().Perm()&^drop); err != nil {
+		return fmt.Errorf("other people on this computer can get at %s, and I could not fix that: %v", p, err)
+	}
+	return nil
+}
+
 // keyFree reports an error if a key already exists. A lost key cannot be
 // recovered, so nothing in this program may ever replace one.
 func keyFree() error {
@@ -174,6 +218,9 @@ func createKey(passphrase []byte) (ssh.PublicKey, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
 	}
+	if err := tighten(filepath.Dir(p), 0o022); err != nil {
+		return nil, err
+	}
 	if err := writeAtomic(p, pem.EncodeToMemory(block), 0o600); err != nil {
 		return nil, err
 	}
@@ -183,6 +230,12 @@ func createKey(passphrase []byte) (ssh.PublicKey, error) {
 func unlockKey(passphrase []byte) (ssh.Signer, error) {
 	p, err := keyPath()
 	if err != nil {
+		return nil, err
+	}
+	if err := privateKeyExists(); err != nil {
+		return nil, err
+	}
+	if err := errors.Join(tighten(filepath.Dir(p), 0o022), tighten(p, 0o077)); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(p)
@@ -197,5 +250,20 @@ func unlockKey(passphrase []byte) (ssh.Signer, error) {
 	if err != nil {
 		return nil, errors.New("wrong passphrase")
 	}
-	return ssh.NewSignerFromKey(raw)
+	// The key may have been made elsewhere, with no such rule.
+	if len(passphrase) < minPassphrase {
+		return nil, fmt.Errorf("the passphrase on your key is shorter than %d characters, so an agent could guess it. Set a longer one with: ssh-keygen -p -f %q", minPassphrase, p)
+	}
+	s, err := ssh.NewSignerFromKey(raw)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := loadPublicKey()
+	if err != nil {
+		return nil, err
+	}
+	if keyLine(pub) != keyLine(s.PublicKey()) {
+		return nil, fmt.Errorf("%s and %s.pub do not belong together, so nobody would trust this approval; put the right pair back", p, p)
+	}
+	return s, nil
 }

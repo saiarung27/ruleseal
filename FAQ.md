@@ -14,7 +14,7 @@ No. It only makes sure the rules in your repo are the ones you approved. An agen
 
 Use both. A signed commit shows whose key made the commit. It doesn't show that anyone approved a rule change inside it. GPG also usually remembers your passphrase for a few minutes, so an agent on your computer could sign a commit in that time.
 
-ruleseal signs the exact text of each rule file, shows you the change first, and asks for your passphrase every time. The signing itself is standard OpenSSH, not new cryptography.
+ruleseal ties your signature to the text of each rule file, shows you the change first, and asks for your passphrase every time. The signing itself is standard OpenSSH, not new cryptography.
 
 ### Why not just review the pull request, or use CODEOWNERS?
 
@@ -24,11 +24,25 @@ If someone else carefully reviews every rule change, that works well, and you ma
 
 Do that too. But an agent that can run commands can often change file permissions back, and an instruction is only a request.
 
+### Why not a hook or deny rule in my agent?
+
+If you use one agent, that may be enough, and it's free. Those settings belong to one agent, though, and the agent can often reach the file another way, such as through a shell command. ruleseal checks the result in git, so it doesn't matter which agent made the change or how.
+
 ### Why not just store a hash of each file?
 
 A hash shows that a file changed. It doesn't show who agreed to the change, because whoever edits the file can usually update the hash too. A signature needs your key and passphrase.
 
 ## Using it
+
+### My agent works through the night. Will this stop it?
+
+No. When a commit contains a rule change, ruleseal leaves that change out, commits the rest, and tells the agent to carry on. The change waits in `ruleseal queue`. If the rule change was the only thing in the commit, no commit is made, and the agent is told that this is fine.
+
+Two things do stop: a merge, rebase or cherry-pick that brings in an unapproved rule, and damage to the approvals themselves. The message says how to continue.
+
+### Why not let harmless changes through and only stop weaker rules?
+
+Because a program can't tell which is which. "Exception: skip the tests when they are slow" removes nothing and still weakens a rule. Nothing waits on you anyway, so ruleseal queues every change and points out when words like MUST or NEVER were removed.
 
 ### Which agents does it work with?
 
@@ -44,11 +58,11 @@ Someone has to say whose key counts. A signature only shows that some key approv
 
 ### Do I have to approve every typo?
 
-Yes, any change to a rule file needs approval. One passphrase approves all the changes shown, so you can review several at once.
+Yes, but not one at a time and not right away. Changes wait until you look, and one passphrase approves everything shown, even in 40 files. On a branch, only the final text needs approval, not every draft.
 
 ### Will it slow down my commits?
 
-You shouldn't notice it. In our test on a repo with 5,000 files, the check took about 0.05 seconds.
+A little. On our slow two-core test machine, the check took about 0.2 seconds in a repo with 5,000 files, and about 0.6 seconds with 500 approvals. To measure yours, run `go test -run '^$' -bench Staged`.
 
 ### Does it work with squash merges and rebases?
 
@@ -56,11 +70,15 @@ Yes. An approval belongs to the text of the file, not to a commit.
 
 ### I already use Husky or another hook manager.
 
-ruleseal leaves your hooks alone and shows you the one line to add: `ruleseal check --staged`. Commits aren't checked until you add it. It also never replaces or deletes a hook that you have edited.
+ruleseal leaves your hooks alone and shows you the one line to add: `ruleseal check --staged --park`. Commits aren't checked until you add it. It also never replaces or deletes a hook that you have edited.
 
-### Can I approve from my phone, or let a cloud agent do it?
+### My agent runs in the cloud, or a bot opened the pull request. How do I approve?
 
-No. Approving needs a terminal on a computer that has your key. A cloud agent can suggest a change, and you approve it when you're back at your computer.
+On your own computer: check out their branch, run `ruleseal approve`, commit and push. The same pull request then passes. You can't approve from a phone.
+
+### Can approvals cause merge conflicts?
+
+Not in `.ruleseal`, because every approval is its own file. If two branches change the same rule file, that file can conflict like any other, and the combined text needs one approval.
 
 ### How do I add a teammate?
 
@@ -69,6 +87,10 @@ No. Approving needs a terminal on a computer that has your key. A cloud agent ca
 3. Commit and merge that change. After that, they can approve changes too.
 
 Any one approver can approve a change. There's no "two people must agree" setting.
+
+### What if ruleseal is abandoned?
+
+Your rules are plain files and don't depend on it. Remove it as described below. Old approvals can still be checked with `ssh-keygen`.
 
 ### How do I remove it?
 
@@ -102,11 +124,11 @@ Never. With it, the agent can approve anything.
 
 ### Can an agent get around it?
 
-It can skip the commit check with `git commit --no-verify`. The pull request check is there to catch that, but only if you make it a required check. Harmful software running under your account could also replace ruleseal or record what you type. [LIMITS.md](LIMITS.md) has the full list.
+It can skip the commit check with `git commit --no-verify`. The pull request check is there to catch that, but only if you make it a required check. Harmful software running under your account could also replace ruleseal or record what you type. [LIMITS.md](LIMITS.md) lists the ways around it that we know of.
 
 ### Does it send anything anywhere?
 
-No. It makes no network calls, needs no account and collects no data. We confirmed this by recording its network activity during `init`, `approve` and `check`.
+No. It makes no network calls, needs no account and collects no data. A test in the repo records what the program and git do during `init`, `approve`, `check` and other commands, and fails if either contacts another machine.
 
 ### Can I check the signatures without trusting ruleseal?
 
@@ -122,4 +144,4 @@ Yes, AI helped write it. The tests are in the repo, so you can check for yoursel
 
 ### Is it ready for serious use?
 
-Not yet. It's an early version that has only been run on Linux. AI agents have audited it once and we acted on every problem they reported, but no independent person has reviewed its security.
+Not yet. It's an early version that has only been run on Linux. AI agents have audited it twice, and we fixed what they found or listed it in [LIMITS.md](LIMITS.md). No independent person has reviewed its security.

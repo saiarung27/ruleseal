@@ -5,13 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -57,7 +61,6 @@ type Approval struct {
 type Record struct {
 	Approval
 	ID     string
-	raw    []byte
 	signer string // authorized-key line of the key that really signed it
 }
 
@@ -81,16 +84,84 @@ func encodeJSON(v any) []byte {
 	return b.Bytes()
 }
 
+var fieldName = regexp.MustCompile(`^[a-z0-9]+$`)
+
+// decodeStrict accepts only text that every JSON reader understands the same
+// way. Go's reader alone would take the last of two equal fields, match names in
+// other capitals, and stop at the end of the first value.
 func decodeStrict(b []byte, v any) error {
+	if !utf8.Valid(b) {
+		return errors.New("not valid text")
+	}
 	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
+	if err := oneReading(d); err != nil {
 		return err
 	}
-	if d.More() {
-		return fmt.Errorf("extra data")
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("there is more text after the end")
 	}
-	return nil
+	d = json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+
+func oneReading(d *json.Decoder) error {
+	t, err := d.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := t.(json.Delim)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if open == '{' {
+			t, err := d.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := t.(string)
+			if !fieldName.MatchString(name) || seen[name] {
+				return fmt.Errorf("the field %q is given twice or misspelled", name)
+			}
+			seen[name] = true
+		}
+		if err := oneReading(d); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token() // the closing bracket
+	return err
+}
+
+var hexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func parseApproval(b []byte) (Approval, error) {
+	var a Approval
+	if err := decodeStrict(b, &a); err != nil {
+		return a, err
+	}
+	t, err := time.Parse(time.RFC3339, a.Time)
+	if err != nil || t.UTC().Format(time.RFC3339) != a.Time {
+		return a, errors.New("bad time")
+	}
+	switch a.Kind {
+	case kindFile, kindSymlink:
+		if !hexHash.MatchString(a.SHA256) {
+			return a, errors.New("bad hash")
+		}
+	case kindDeleted:
+		if a.SHA256 != "" {
+			return a, errors.New("bad hash")
+		}
+	default:
+		return a, errors.New("bad kind")
+	}
+	if a.Version != 1 || a.Path == "" {
+		return a, errors.New("incomplete")
+	}
+	return a, nil
 }
 
 func parseConfig(b []byte) (Config, error) {
@@ -142,24 +213,29 @@ func loadState(t *Tree) (*State, error) {
 			continue
 		}
 		raw, _, err := t.raw(p)
-		if err != nil {
+		if err != nil && !errors.Is(err, errTooLarge) {
 			return nil, err
 		}
 		sig, _, err := t.raw(strings.TrimSuffix(p, ".json") + ".sig")
-		if err != nil {
+		if err != nil && !errors.Is(err, errTooLarge) {
 			return nil, err
 		}
-		r := &Record{raw: raw, ID: recordID(raw)}
-		if err := decodeStrict(raw, &r.Approval); err != nil || r.Version != 1 {
+		a, err := parseApproval(raw)
+		if err != nil {
 			bad("%s cannot be read as an approval", p)
 			continue
 		}
+		r := &Record{Approval: a, ID: recordID(raw)}
 		key, err := verifyMessage(raw, sig)
 		if err != nil {
 			bad("%s was not signed by an approver, or was edited after signing", p)
 			continue
 		}
 		r.signer = keyLine(key)
+		if r.Approver != ssh.FingerprintSHA256(key) {
+			bad("%s cannot be read as an approval: it names a different key than the one that signed it", p)
+			continue
+		}
 		if path.Base(p) != r.ID[:16]+".json" {
 			bad("%s has the wrong file name for its content", p)
 			continue
@@ -191,7 +267,7 @@ func loadState(t *Tree) (*State, error) {
 		}
 		if r.Kind != kindDeleted {
 			b, ok, err := t.raw(textDir + "/" + r.SHA256)
-			if err != nil {
+			if err != nil && !errors.Is(err, errTooLarge) {
 				return nil, err
 			}
 			if !ok || (Content{Kind: r.Kind, Text: b}).Hash() != r.SHA256 {
@@ -285,10 +361,46 @@ func loadState(t *Tree) (*State, error) {
 
 // Finding is one rule file that does not match what was approved.
 type Finding struct {
-	Path string
-	Why  string
-	Now  Content
-	Old  []string // approvals the new one would replace
+	Path   string
+	Why    string
+	Refuse string // if set, this cannot be approved as it is
+	Now    Content
+	Old    []string // approvals the new one would replace
+}
+
+// refusal explains why nobody could approve f, whoever they are. Signing it
+// anyway would leave an approval that never works.
+func (f Finding) refusal(repo string) string {
+	switch {
+	case f.Now.Kind == kindHuge:
+		return fmt.Sprintf("too large for a person to review (over %d KB); make it shorter", maxFile/1024)
+	case !utf8.ValidString(f.Path):
+		return "its name is not valid text; rename it"
+	case f.Path == configPath && f.Now.Kind != kindFile:
+		return "the approver list cannot be removed"
+	case f.Path == configPath:
+		c, err := parseConfig(f.Now.Text)
+		if err != nil {
+			return fmt.Sprintf("this approver list is not usable: %v", err)
+		}
+		if repo != "" && c.Repo != repo {
+			return "this approver list is not usable: it belongs to another repository"
+		}
+	}
+	return ""
+}
+
+func refused(fs []Finding) error {
+	var out []string
+	for _, f := range fs {
+		if f.Refuse != "" {
+			out = append(out, fmt.Sprintf("  - %s: %s", visible(f.Path), f.Refuse))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return errors.New("nothing was approved, because of:\n" + strings.Join(out, "\n"))
 }
 
 func (s *State) known() map[string]bool {
@@ -337,10 +449,23 @@ func (s *State) findings(t *Tree) ([]Finding, []string, error) {
 		default:
 			f.Why = "changed since it was approved"
 		}
+		if f.Refuse = f.refusal(s.Config.Repo); f.Refuse != "" {
+			f.Why += "; " + f.Refuse
+		}
 		out = append(out, f)
 	}
 	return out, notes, nil
 }
+
+// unfinished reports a setup that was cut off before anything was approved. It
+// must never match a repository that was protected before, where starting again
+// would throw the approvals away.
+func (s *State) unfinished(root string, base *State) bool {
+	_, pinned := pinProblem(root, s)
+	return s.Setup && s.Genesis == "" && !base.Setup && !pinned
+}
+
+const startAgain = "an earlier setup did not finish, so nothing is protected yet. Delete the " + storeDir + " folder, then run: ruleseal init"
 
 // storeWritable refuses to write approvals through a link, or into a folder git
 // ignores, where they would never reach a pull request.
@@ -391,7 +516,7 @@ func day(ts string) string {
 	if t, err := time.Parse(time.RFC3339, ts); err == nil {
 		return t.Format("2 Jan 2006")
 	}
-	return ts
+	return visible(ts)
 }
 
 func newApproval(cfg Config, f Finding, reason string, key ssh.PublicKey) Approval {

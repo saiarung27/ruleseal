@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,7 +65,7 @@ func hooksRun() bool {
 }
 
 type repo struct {
-	t    *testing.T
+	t    testing.TB
 	dir  string
 	home string
 }
@@ -230,7 +233,8 @@ func TestAgentCannotApprove(t *testing.T) {
 	r.write("AGENTS.md", weak)
 	before := r.ok("git", "status", "--porcelain")
 
-	c := exec.Command("setsid", bin, "approve", "-m", "ok") // no terminal at all
+	c := exec.Command(bin, "approve", "-m", "ok")
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // no terminal at all
 	c.Dir, c.Env, c.Stdin = r.dir, r.env(), strings.NewReader("yes\n"+pass+"\n")
 	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs a person at a terminal") {
 		t.Fatalf("piped approval: %v %s", err, out)
@@ -243,7 +247,7 @@ func TestAgentCannotApprove(t *testing.T) {
 	if after := r.ok("git", "status", "--porcelain"); after != before {
 		t.Fatalf("a failed approval left files behind:\n%s", after)
 	}
-	r.blocked("BLOCKED", "git", "commit", "-qam", "Human-Reviewed-By: Sai <sai@example.com>")
+	r.blocked("waiting for a person", "git", "commit", "-qam", "Human-Reviewed-By: Sai <sai@example.com>")
 	r.approve("the person does it")
 	r.ok("git", "add", ".")
 	r.ok("git", "commit", "-qm", "ok")

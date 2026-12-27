@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ const (
 	kindFile    = "file"
 	kindSymlink = "symlink"
 	kindDeleted = "deleted"
+	kindHuge    = "too large" // never approved, so never written to an approval
 )
 
 // gitCommand ignores "git replace" entries, which could make git show different
@@ -62,11 +64,83 @@ type Tree struct {
 	disk   bool
 	files  map[string]treeFile // slash-separated paths
 	nested []string            // submodules and other repositories inside this one
+	blobs  *blobReader
+}
+
+// maxFile is the largest rule file or approval that is read. Nobody can review
+// more than this, and it keeps a huge file from stalling the check.
+const maxFile = 1 << 20
+
+var errTooLarge = errors.New("too large")
+
+// blobReader reads many files from one git process. Starting git once per file
+// would make the check slower with every approval.
+type blobReader struct {
+	in  io.Writer
+	out *bufio.Reader
+}
+
+func (t *Tree) blob(oid string) ([]byte, error) {
+	if t.blobs == nil {
+		c := gitCommand(t.root, "cat-file", "--batch") // ends when this program does
+		in, err := c.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		out, err := c.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := c.Start(); err != nil {
+			return nil, err
+		}
+		t.blobs = &blobReader{in, bufio.NewReader(out)}
+	}
+	if _, err := fmt.Fprintln(t.blobs.in, oid); err != nil {
+		return nil, err
+	}
+	head, err := t.blobs.out.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Fields(head) // "<id> blob <size>", or "<id> missing"
+	if len(f) != 3 || f[0] != oid || f[1] != "blob" {
+		return nil, errors.New("not found")
+	}
+	size, err := strconv.ParseInt(f[2], 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	if size > maxFile {
+		if _, err := io.CopyN(io.Discard, t.blobs.out, size+1); err != nil {
+			return nil, err
+		}
+		return nil, errTooLarge
+	}
+	b := make([]byte, size+1) // git adds a new line after each file
+	if _, err := io.ReadFull(t.blobs.out, b); err != nil {
+		return nil, err
+	}
+	return b[:size], nil
+}
+
+func readSmall(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err == nil && len(b) > maxFile {
+		return nil, errTooLarge
+	}
+	return b, err
 }
 
 type treeFile struct {
 	symlink bool
 	oid     string // empty for a file on disk
+	mode    string // as git writes it, such as 100644
 }
 
 // Content is a file as the tool compares it. Line endings are normalised, so
@@ -95,30 +169,33 @@ func (t *Tree) Paths() []string {
 	return ps
 }
 
-// raw returns the bytes exactly as stored.
+// raw returns the bytes exactly as stored, or errTooLarge.
 func (t *Tree) raw(p string) ([]byte, bool, error) {
 	f, ok := t.files[p]
 	if !ok {
 		return nil, false, nil
 	}
 	if f.oid != "" {
-		out, err := gitCommand(t.root, "cat-file", "blob", f.oid).Output()
+		b, err := t.blob(f.oid)
 		if err != nil {
-			return nil, false, fmt.Errorf("cannot read %s from git", p)
+			return nil, false, fmt.Errorf("cannot read %s from git: %w", p, err)
 		}
-		return out, true, nil
+		return b, true, nil
 	}
 	full := filepath.Join(t.root, filepath.FromSlash(p))
 	if f.symlink {
 		s, err := os.Readlink(full)
 		return []byte(filepath.ToSlash(s)), err == nil, err
 	}
-	b, err := os.ReadFile(full)
+	b, err := readSmall(full)
 	return b, err == nil, err
 }
 
 func (t *Tree) Content(p string) (Content, error) {
 	b, ok, err := t.raw(p)
+	if errors.Is(err, errTooLarge) {
+		return Content{Kind: kindHuge}, nil
+	}
 	if err != nil {
 		return Content{}, err
 	}
@@ -145,6 +222,9 @@ func diskTree(root string) (*Tree, error) {
 		if fi.IsDir() { // git lists a folder only when it is another repository
 			t.nested = append(t.nested, strings.TrimSuffix(p, "/"))
 			return
+		}
+		if fi.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice) != 0 {
+			return // git cannot commit these, and reading a pipe could wait forever
 		}
 		t.files[p] = treeFile{symlink: fi.Mode()&os.ModeSymlink != 0}
 	}
@@ -181,7 +261,7 @@ func stagedTree(root string) (*Tree, error) {
 			t.nested = append(t.nested, p)
 			continue
 		}
-		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[1]}
+		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[1], mode: f[0]}
 	}
 	return t, nil
 }
@@ -202,7 +282,7 @@ func commitTree(root, rev string) (*Tree, error) {
 			t.nested = append(t.nested, p)
 			continue
 		}
-		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[2]}
+		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[2], mode: f[0]}
 	}
 	return t, nil
 }
@@ -228,6 +308,9 @@ func mergedTree(root, base, head string) (*Tree, error) {
 func isRuleName(p string) bool {
 	low := strings.ToLower(p)
 	base := path.Base(low)
+	if low == ".github/workflows/ruleseal.yml" || low == ".github/workflows/ruleseal.yaml" {
+		return true // the pull request check, or a change could switch it off for later ones
+	}
 	switch base {
 	case "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md",
 		".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md":
@@ -477,5 +560,14 @@ func writeAtomic(name string, data []byte, mode os.FileMode) error {
 	if err == nil {
 		err = os.Rename(f.Name(), name)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Without this a power cut could undo the rename. Not every system can sync
+	// a folder, and the file itself is complete either way.
+	if d, err := os.Open(filepath.Dir(name)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
