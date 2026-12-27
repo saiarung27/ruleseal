@@ -25,8 +25,9 @@ const usage = `ruleseal: agents can suggest changes to their rules, only you can
   ruleseal init                 protect the rule files in this repository
   ruleseal check                is every rule file the version you approved?
   ruleseal diff                 show what changed since you approved it
-  ruleseal approve [-m reason]  read the change, then sign it with your passphrase
+  ruleseal approve [ID] [-m reason]   read the changes, then sign them with your passphrase
   ruleseal queue                rule changes left out of commits, waiting for you
+  ruleseal park                 put the approved rules back, keep changes in the queue
   ruleseal log                  every approval, with its reason and what it replaced
   ruleseal key                  make your key, or show the line to send to an approver
   ruleseal add-approver NAME KEY   let someone else approve too (or a backup for you)
@@ -84,12 +85,24 @@ func run(args []string) error {
 		}
 		return cmdQueue(root, args[1:])
 	}
+	if args[0] == "after" && len(args) <= 2 { // for the hooks that run after git is done
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		return cmdAfter(root, strings.Join(args[1:], ""))
+	}
 	opts := map[string]string{}
+	var ids []string
 	allowed := map[string][]string{"check": {"--staged", "--park", "--base", "--head", "--trust"}, "approve": {"-m"}}[args[0]]
 	for i := 1; i < len(args); i++ {
 		ok := false
 		for _, a := range allowed {
 			ok = ok || a == args[i]
+		}
+		if args[0] == "approve" && !strings.HasPrefix(args[i], "-") {
+			ids = append(ids, args[i])
+			continue
 		}
 		if !ok {
 			return fmt.Errorf("unknown option %q\n\n%s", args[i], usage)
@@ -111,7 +124,7 @@ func run(args []string) error {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
-	case "init", "check", "diff", "approve", "log", "uninstall":
+	case "init", "check", "diff", "approve", "park", "log", "uninstall":
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
@@ -127,7 +140,9 @@ func run(args []string) error {
 	case "diff":
 		return cmdDiff(root)
 	case "approve":
-		return cmdApprove(root, opts["-m"])
+		return cmdApprove(root, opts["-m"], ids)
+	case "park":
+		return cmdPark(root)
 	case "log":
 		return cmdLog(root)
 	}
@@ -228,10 +243,22 @@ func cmdCheck(root string, opts map[string]string) error {
 	if !pinned && pin == "" {
 		notes = append(notes, "you have not confirmed this clone's approvers yet; run ruleseal init once")
 	}
+	if t.disk && s.Setup && len(problems) == 0 {
+		skip, err := skipped(root, s)
+		if err != nil {
+			return err
+		}
+		for _, f := range skip {
+			notes = append(notes, skippedNote(f))
+		}
+	}
 	if opts["--staged"] != "" {
 		notes = nil // shown by check, init and approve, not on every commit
 	}
 	if len(problems) == 0 && len(fs) == 0 {
+		if opts["--park"] != "" {
+			return nil // nothing to say on an ordinary commit
+		}
 		fmt.Printf("OK: every protected rule file is the version a person approved (%s).\n", count(len(s.known())-1, "file"))
 		printNotes(os.Stdout, notes)
 		return nil
@@ -247,13 +274,8 @@ func cmdCheck(root string, opts map[string]string) error {
 			if err != nil {
 				return err
 			}
-			if err := printParked(os.Stdout, s, t, parked, empty); err != nil {
-				return err
-			}
-			if empty {
-				return errNotApproved // git would make an empty commit
-			}
-			return nil
+			afterPark(os.Stdout, root, s, t, parked, empty)
+			return nil // even if nothing is left: a failing command could end an agent's run
 		}
 	}
 	fmt.Println("BLOCKED: rule files changed without a person's approval.")
@@ -267,6 +289,9 @@ func cmdCheck(root string, opts map[string]string) error {
 	if stuck != "" {
 		fmt.Printf("\nThe change could not be left out, because %s.\n", stuck)
 		printWayBack(os.Stdout, s, fs)
+	}
+	if opts["--staged"] != "" && opts["--park"] == "" {
+		fmt.Println("\nTo go on without this merge:  git merge --abort")
 	}
 	fmt.Print("\nPerson: run  ruleseal diff  and then  ruleseal approve\n" +
 		"Agent:  you cannot approve this. Leave the rule files as they were, or ask the person to review your suggestion.\n")
@@ -341,7 +366,10 @@ func cmdDiff(root string) error {
 		return err
 	}
 	if len(fs) == 0 {
-		fmt.Println("No changes since you last approved.")
+		fmt.Println("No changes in this folder since you last approved.")
+		if ws, _, err := waiting(root, t, s); err == nil && len(ws) > 0 {
+			fmt.Printf("%s in the queue. To see: ruleseal queue\n", count(len(ws), "change"))
+		}
 		return nil
 	}
 	st := styleFor(term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "")
@@ -353,12 +381,26 @@ func cmdDiff(root string) error {
 	return nil
 }
 
-func cmdApprove(root, reason string) error {
+func cmdApprove(root, reason string, ids []string) error {
 	t, s, fs, err := diskFindings(root)
 	if err != nil {
 		return err
 	}
-	return signChanges(root, t, s, fs, reason, "")
+	all, after, used, err := toApprove(root, t, s, fs, ids)
+	if err != nil {
+		return err
+	}
+	if err := signChanges(root, after, s, all, reason, ""); err != nil {
+		return err
+	}
+	dir, err := queueDir(root)
+	if err != nil {
+		return err
+	}
+	for _, w := range used {
+		_ = os.Remove(filepath.Join(dir, w.id+".json"))
+	}
+	return nil
 }
 
 // signChanges shows fs to the person and signs exactly that, or changes nothing.
@@ -433,6 +475,14 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	// Sign the text that was shown, held in memory, not whatever is on disk now.
 	if _, err := approveAll(root, s.Config, fs, reason, signer); err != nil {
 		return err
+	}
+	// What came from the queue is not in the folder yet.
+	for _, f := range fs {
+		if t.files[f.Path].mem != nil || f.Now.Kind == kindDeleted {
+			if err := writeContent(root, f.Path, f.Now); err != nil {
+				return err
+			}
+		}
 	}
 	fmt.Fprintf(c.out, "Approved %s.\nNow commit it:\n  git add %s\n", count(len(fs), "file"), quoteList(fs))
 	return nil

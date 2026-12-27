@@ -64,6 +64,7 @@ type Tree struct {
 	disk   bool
 	files  map[string]treeFile // slash-separated paths
 	nested []string            // submodules and other repositories inside this one
+	hidden []string            // rule files on disk that git ignores, so nothing checks them
 	blobs  *blobReader
 }
 
@@ -139,8 +140,9 @@ func readSmall(name string) ([]byte, error) {
 
 type treeFile struct {
 	symlink bool
-	oid     string // empty for a file on disk
-	mode    string // as git writes it, such as 100644
+	oid     string   // empty for a file on disk
+	mode    string   // as git writes it, such as 100644
+	mem     *Content // text that is not in the folder yet, see with
 }
 
 // Content is a file as the tool compares it. Line endings are normalised, so
@@ -175,6 +177,9 @@ func (t *Tree) raw(p string) ([]byte, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
+	if f.mem != nil {
+		return f.mem.Text, true, nil
+	}
 	if f.oid != "" {
 		b, err := t.blob(f.oid)
 		if err != nil {
@@ -208,6 +213,19 @@ func (t *Tree) Content(p string) (Content, error) {
 	return Content{Kind: kindFile, Text: bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))}, nil
 }
 
+// with is the tree as it would be with one file changed.
+func (t *Tree) with(p string, c Content) *Tree {
+	next := *t
+	next.files = make(map[string]treeFile, len(t.files)+1)
+	for q, f := range t.files {
+		next.files[q] = f
+	}
+	if delete(next.files, p); c.Kind != kindDeleted {
+		next.files[p] = treeFile{symlink: c.Kind == kindSymlink, mem: &c}
+	}
+	return &next
+}
+
 func diskTree(root string) (*Tree, error) {
 	out, err := git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
@@ -233,6 +251,9 @@ func diskTree(root string) (*Tree, error) {
 			add(p)
 		}
 	}
+	if err := t.findHidden(); err != nil {
+		return nil, err
+	}
 	// Read our own folder from disk even if someone added it to .gitignore.
 	_ = filepath.WalkDir(filepath.Join(root, storeDir), func(full string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -243,6 +264,32 @@ func diskTree(root string) (*Tree, error) {
 		return nil
 	})
 	return t, nil
+}
+
+// findHidden looks for rule files that git ignores. Agents read them all the
+// same, and an agent could hide its own that way. Folders ignored as a whole,
+// such as node_modules, are skipped unless they are an agent's own.
+func (t *Tree) findHidden() error {
+	out, err := git(t.root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil {
+		return err
+	}
+	for _, p := range strings.Split(out, "\x00") {
+		dir, isDir := strings.CutSuffix(p, "/")
+		switch {
+		case p == "" || strings.HasPrefix(p, storeDir+"/"):
+		case !isDir && isRuleName(p):
+			t.hidden = append(t.hidden, p)
+		case isDir && holdsRules(dir):
+			_ = filepath.WalkDir(filepath.Join(t.root, filepath.FromSlash(dir)), func(full string, d os.DirEntry, err error) error {
+				if rel, e := filepath.Rel(t.root, full); err == nil && e == nil && !d.IsDir() && isRuleName(filepath.ToSlash(rel)) {
+					t.hidden = append(t.hidden, filepath.ToSlash(rel))
+				}
+				return nil
+			})
+		}
+	}
+	return nil
 }
 
 func stagedTree(root string) (*Tree, error) {
@@ -346,6 +393,14 @@ func importsIn(text []byte) []string {
 		}
 	}
 	return out
+}
+
+func isDocument(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".md", ".mdc", ".markdown", ".txt", ".rst", ".adoc":
+		return true
+	}
+	return false
 }
 
 func leavesRepo(p string) bool {
@@ -505,6 +560,14 @@ func rulePaths(t *Tree, known map[string]bool) (paths, notes []string, err error
 				}
 				continue
 			}
+			if !isDocument(full) {
+				// Work files such as package.json change all the time. Holding
+				// them back would break the commit they belong to.
+				if _, final, _, err := t.follow(full); err == nil && t.Has(final) && !isRuleName(final) {
+					note("%s pulls in %s. Only documents such as .md files are protected, so changes to it are not checked", p, ref)
+					continue
+				}
+			}
 			if err := reach(p, full); err != nil {
 				return nil, nil, err
 			}
@@ -532,6 +595,9 @@ func rulePaths(t *Tree, known map[string]bool) (paths, notes []string, err error
 			}
 		}
 		note("%s is a separate repository, so rule files inside it are not checked here", n)
+	}
+	for _, p := range t.hidden {
+		note("agents read %s, but git ignores it, so changes to it are not checked", p)
 	}
 	sort.Strings(paths)
 	sort.Strings(notes)

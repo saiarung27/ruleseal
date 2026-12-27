@@ -36,9 +36,21 @@ A hash shows that a file changed. It doesn't show who agreed to the change, beca
 
 ### My agent works through the night. Will this stop it?
 
-No. When a commit contains a rule change, ruleseal leaves that change out, commits the rest, and tells the agent to carry on. The change waits in `ruleseal queue`. If the rule change was the only thing in the commit, no commit is made, and the agent is told that this is fine.
+No. When a commit contains a rule change, ruleseal leaves that change out, commits the rest, and tells the agent to carry on. The change waits in `ruleseal queue`. If the rule change was the only thing in the commit, the commit is empty, but the command still succeeds.
 
-Two things do stop: a merge, rebase or cherry-pick that brings in an unapproved rule, and damage to the approvals themselves. The message says how to continue.
+Two things do stop: a merge that brings in an unapproved rule, and damage to the approvals themselves. The message says how to continue.
+
+### What about rebase, cherry-pick, fast-forward merges and `--no-verify`?
+
+Git doesn't let ruleseal stop these. It acts right after them instead: it puts the approved rules back in the folder, keeps the change in the queue, and tells the agent. The branch itself still has the unapproved rule until the next commit puts it right. The pull request check blocks it in any case.
+
+### I edited a rule myself and it disappeared!
+
+It's in `ruleseal queue`. ruleseal can't tell your edit from an agent's, so it treats them the same. `ruleseal approve` puts it back and signs it. To avoid the detour, approve before you commit.
+
+### What if an agent changes the same rule file several times?
+
+The changes are combined into one suggestion. If two of them rewrite the same lines, both stay in the queue and you choose.
 
 ### Why not let harmless changes through and only stop weaker rules?
 
@@ -62,7 +74,7 @@ Yes, but not one at a time and not right away. Changes wait until you look, and 
 
 ### Will it slow down my commits?
 
-A little. On our slow two-core test machine, the check took about 0.2 seconds in a repo with 5,000 files, and about 0.6 seconds with 500 approvals. To measure yours, run `go test -run '^$' -bench Staged`.
+A little. On a two-core cloud machine (Xeon 2.3 GHz, Linux), the check took about 0.2 seconds in a repo with 5,000 files, and about 0.6 seconds with 500 approvals. To measure yours, run `go test -run '^$' -bench Staged`.
 
 ### Does it work with squash merges and rebases?
 

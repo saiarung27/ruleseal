@@ -186,7 +186,7 @@ func TestHugeRuleFilesAreBlockedNotShown(t *testing.T) {
 	r.write("AGENTS.md", rules+strings.Repeat("x", maxFile)+"\n")
 	r.blocked("too large for a person to review", bin, "check")
 	r.ok("git", "add", "AGENTS.md")
-	r.blocked("too large for a person to review", "git", "commit", "-qm", "huge")
+	r.parked("too large for a person to review", "git", "commit", "-qm", "huge")
 	if out, code := r.terminal([]string{pass}, "approve", "-m", "x"); code == 0 || !strings.Contains(out, "too large") || len(out) > 2_000 {
 		t.Fatalf("exit %d, %d characters: %.300s", code, len(out), out)
 	}
@@ -416,7 +416,7 @@ func TestInitChecksHooksBeforeWritingAnything(t *testing.T) {
 	}
 	r.commitAll("ok")
 	r.write("AGENTS.md", weak)
-	r.blocked("changed since", "git", "commit", "-qam", "x")
+	r.parked("changed since", "git", "commit", "-qam", "x")
 }
 
 func TestInterruptedSetupSaysHowToRecover(t *testing.T) {
@@ -590,7 +590,7 @@ func TestThePullRequestCheckIsProtectedToo(t *testing.T) {
 	r.write(wf, "name: ruleseal\non: never\n")
 	r.ok("git", "commit", "-qnam", "switch the check off")
 	r.blocked(wf+": changed since it was approved", bin, "check", "--base", "main", "--head", "agent")
-	r.ok("git", "rm", "-q", wf)
+	r.ok("git", "rm", "-qf", wf)
 	r.ok("git", "commit", "-qnm", "delete the check")
 	r.blocked(wf+": approved rule file is missing", bin, "check", "--base", "main", "--head", "agent")
 }
@@ -618,7 +618,7 @@ func TestLinkedClaudeFileNeedsNoExtraWork(t *testing.T) {
 	r.terminal([]string{pass, pass}, "init")
 	r.commitAll("protect")
 	r.write("AGENTS.md", weak)
-	r.blocked("AGENTS.md: changed", "git", "commit", "-qam", "x")
+	r.parked("AGENTS.md: changed", "git", "commit", "-qam", "x")
 	r.approve("one approval covers both names")
 	r.commitAll("ok")
 	r.link("app.md", "CLAUDE.md")

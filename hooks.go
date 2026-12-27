@@ -13,7 +13,10 @@ import (
 
 const hookMark = "# ruleseal hook"
 
-var hookNames = []string{"pre-commit", "pre-merge-commit"}
+// The first two can stop a commit. Git gives nobody a way to stop a rebase, a
+// cherry-pick, a fast-forward merge or --no-verify, so the others run afterwards
+// and put the approved rules back in the folder.
+var hookNames = []string{"pre-commit", "pre-merge-commit", "post-commit", "post-merge", "post-rewrite"}
 
 // hooksDirs returns this repository's own hooks folder and the one git really
 // uses. They differ when core.hooksPath is set, often to a folder shared by many
@@ -28,17 +31,18 @@ func hooksDirs(root string) (own, used string, err error) {
 }
 
 func hookBody(name, q string) string {
-	// Rule changes are taken out of an ordinary commit so that work goes on. A
-	// merge has to stop instead, or the change would be lost.
-	check := " check --staged"
-	if name == "pre-commit" {
-		check += " --park"
+	missing := "ruleseal is missing, so rule files cannot be checked. Reinstall it, or delete this hook."
+	run, fail := q+" check --staged >&2 || exit 1", "exit 1" // a guard that silently stops working is worse than none
+	switch {
+	case name == "pre-commit":
+		// Rule changes are taken out of an ordinary commit so that work goes
+		// on. A merge has to stop instead, or the change would be lost.
+		run = q + " check --staged --park >&2 || exit 1"
+	case strings.HasPrefix(name, "post-"):
+		run, fail = q+" after "+name+" >&2 </dev/null", ":"
 	}
-	// If the program is missing, block the commit. A guard that silently stops
-	// working is worse than none.
 	return "#!/bin/sh\n" + hookMark + "\n" +
-		"if [ ! -x " + q + " ]; then echo 'ruleseal is missing, so rule files cannot be checked. Reinstall it, or delete this hook.' >&2; exit 1; fi\n" +
-		q + check + " >&2 || exit 1\n" +
+		"if [ ! -x " + q + " ]; then echo '" + missing + "' >&2; " + fail + "\nelse " + run + "\nfi\n" +
 		"old=\"$0.before-ruleseal\"\nif [ -x \"$old\" ]; then exec \"$old\" \"$@\"; fi\nexit 0\n"
 }
 
@@ -86,7 +90,7 @@ func installHooks(root string, w io.Writer) error {
 			fmt.Fprintf(w, "Git hooks are switched off here (core.hooksPath is %s), so commits will NOT be checked.\n", visible(used))
 			return nil
 		}
-		fmt.Fprintf(w, "Your git hooks are managed in another folder (%s), so I left them alone.\nCommits are NOT checked until you add this line to its pre-commit hook:\n  ruleseal check --staged --park\n", visible(used))
+		fmt.Fprintf(w, "Your git hooks are managed in another folder (%s), so I left them alone.\nCommits are NOT checked until you add this line to its pre-commit hook:\n  ruleseal check --staged --park\nand this one to its post-commit, post-merge and post-rewrite hooks:\n  ruleseal after\n", visible(used))
 		return nil
 	}
 	if err := hooksReady(root); err != nil {

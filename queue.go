@@ -1,13 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,12 +24,15 @@ import (
 // suggestions, and only a signature turns one into a rule.
 
 type Waiting struct {
-	Path   string `json:"path"`
-	Kind   string `json:"kind"`
-	Text   []byte `json:"text"`
-	Branch string `json:"branch"`
-	Time   string `json:"time"`
+	Path   string   `json:"path"`
+	Kind   string   `json:"kind"`
+	Parts  []string `json:"parts"` // hashes of the edits combined in it
+	Text   []byte   `json:"text"`
+	Base   string   `json:"base"` // hash of the approved text it was made from
+	Branch string   `json:"branch"`
+	Time   string   `json:"time"`
 	id     string
+	old    bool // the approved text has changed since, in the same lines
 }
 
 func queueDir(root string) (string, error) {
@@ -37,67 +40,307 @@ func queueDir(root string) (string, error) {
 	return filepath.Join(common, "ruleseal", "queue"), err
 }
 
-func enqueue(root string, f Finding) error {
+// approvedNow is the one approved version of p. It has none if two branches
+// approved different ones.
+func (s *State) approvedNow(t *Tree, p string) (Content, bool, error) {
+	switch h := s.Heads[p]; len(h) {
+	case 0:
+		return Content{Kind: kindDeleted}, true, nil
+	case 1:
+		r := s.Records[h[0]]
+		if r.Kind == kindDeleted {
+			return Content{Kind: kindDeleted}, true, nil
+		}
+		b, _, err := t.raw(textDir + "/" + r.SHA256)
+		return Content{Kind: r.Kind, Text: b}, err == nil, err
+	}
+	return Content{}, false, nil
+}
+
+// enqueue keeps a copy of f and never loses an earlier one. Rule files go back
+// to the approved text after each edit, so two edits are two separate changes:
+// they are combined, or kept side by side if they clash. With draft set, the
+// file stays as it is in the folder, so f already includes what came before.
+func enqueue(root string, t *Tree, s *State, f Finding, draft bool) error {
 	dir, err := queueDir(root)
 	if err != nil {
 		return err
 	}
 	branch, _ := git(root, "branch", "--show-current")
-	branch = strings.TrimSpace(branch)
-	w := Waiting{Path: f.Path, Kind: f.Now.Kind, Text: f.Now.Text, Branch: branch, Time: time.Now().UTC().Format(time.RFC3339)}
-	// One entry per file and branch, so a night of drafts leaves only the last.
-	name := recordID([]byte(branch + "\x00" + f.Path))[:8]
-	return writeAtomic(filepath.Join(dir, name+".json"), encodeJSON(w), 0o600)
+	base, _, err := s.approvedNow(t, f.Path)
+	if err != nil {
+		return err
+	}
+	w := Waiting{Path: f.Path, Kind: f.Now.Kind, Text: f.Now.Text, Base: base.Hash(),
+		Branch: strings.TrimSpace(branch), Time: time.Now().UTC().Format(time.RFC3339)}
+	edit := w.Kind + ":" + w.content().Hash()
+	w.Parts = []string{edit}
+	key := w.Branch + "\x00" + w.Path
+	replaces := ""
+	names, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, n := range names {
+		id, ok := strings.CutSuffix(n.Name(), ".json")
+		was, err := readWaiting(filepath.Join(dir, n.Name()))
+		if !ok || err != nil || was.Path != w.Path || was.Branch != w.Branch || was.Base != w.Base {
+			continue
+		}
+		if draft {
+			replaces = id
+			break
+		}
+		if slices.Contains(was.Parts, edit) {
+			return nil // the same edit again
+		}
+		if was.Kind != kindFile || w.Kind != kindFile || base.Kind == kindSymlink {
+			continue
+		}
+		if both, ok := combine(base.Text, was.Text, w.Text); ok {
+			w.Text, w.Parts, replaces = both, append(was.Parts, edit), id
+			break
+		}
+	}
+	// The ID follows from the text, so approving by ID can only ever approve what
+	// the person saw under that ID.
+	w.id = recordID([]byte(key + "\x00" + w.Kind + "\x00" + w.content().Hash()))[:8]
+	if err := writeAtomic(filepath.Join(dir, w.id+".json"), encodeJSON(w), 0o600); err != nil {
+		return err
+	}
+	if replaces != "" && replaces != w.id {
+		return os.Remove(filepath.Join(dir, replaces+".json"))
+	}
+	return nil
 }
 
-// waiting lists the queue, dropping suggestions that have been approved since.
-func waiting(root string, s *State) ([]Waiting, error) {
+// waiting lists the queue. Suggestions made before the last approval are moved
+// onto it where possible, and dropped once nothing of them is left to approve.
+// Entries that make no sense are named in bad and never hide the others.
+func waiting(root string, t *Tree, s *State) (out []Waiting, bad []string, err error) {
 	dir, err := queueDir(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	names, err := filepath.Glob(filepath.Join(strings.NewReplacer(`[`, `\[`, `*`, `\*`, `?`, `\?`).Replace(dir), "*.json"))
+	names, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	approved := map[string]bool{}
-	for _, r := range s.Records {
-		approved[r.Path+"\x00"+r.Kind+"\x00"+r.SHA256] = true
-	}
-	var out []Waiting
-	for _, name := range names {
-		b, err := os.ReadFile(name)
+	for _, n := range names {
+		id, ok := strings.CutSuffix(n.Name(), ".json")
+		if !ok {
+			continue
+		}
+		name := filepath.Join(dir, n.Name())
+		w, err := readWaiting(name)
+		if err != nil || !(isRuleName(w.Path) || len(s.Heads[w.Path]) > 0) || !isSafePath(root, w.Path) {
+			bad = append(bad, name+" is not a suggestion ruleseal made; delete it")
+			continue
+		}
+		now, one, err := s.approvedNow(t, w.Path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		w := Waiting{id: strings.TrimSuffix(filepath.Base(name), ".json")}
-		if err := json.Unmarshal(b, &w); err != nil || w.Kind != kindFile && w.Kind != kindSymlink && w.Kind != kindDeleted {
-			return nil, fmt.Errorf("%s is damaged; delete it", name)
+		if one && w.Base != now.Hash() {
+			w.old = true
+			if text, ok, _ := t.raw(textDir + "/" + w.Base); ok && w.Kind == kindFile && now.Kind == kindFile && hexHash.MatchString(w.Base) {
+				if moved, ok := combine(text, now.Text, w.Text); ok {
+					w.Text, w.old = moved, false
+				}
+			}
 		}
-		if approved[w.Path+"\x00"+w.Kind+"\x00"+w.content().Hash()] {
+		if one && s.isCurrent(w.Path, w.content()) {
 			_ = os.Remove(name)
 			continue
 		}
+		w.id = id
 		out = append(out, w)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time+out[i].id < out[j].Time+out[j].id })
-	return out, nil
+	return out, bad, nil
+}
+
+func readWaiting(name string) (w Waiting, err error) {
+	fi, err := os.Lstat(name)
+	if err != nil {
+		return w, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 2*maxFile {
+		return w, errTooLarge
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return w, err
+	}
+	if err := decodeStrict(b, &w); err != nil {
+		return w, err
+	}
+	if w.Kind != kindFile && w.Kind != kindSymlink && w.Kind != kindDeleted || len(w.Text) > maxFile {
+		return w, errors.New("bad kind or size")
+	}
+	return w, nil
+}
+
+// everApproved reports whether a person approved exactly this text for p.
+func (s *State) everApproved(p string, c Content) bool {
+	for _, r := range s.Records {
+		if r.Path == p && r.Kind == c.Kind && r.SHA256 == c.Hash() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) isCurrent(p string, c Content) bool {
+	for _, id := range s.Heads[p] {
+		if s.Records[id].Kind == c.Kind && s.Records[id].SHA256 == c.Hash() {
+			return true
+		}
+	}
+	return len(s.Heads[p]) == 0 && c.Kind == kindDeleted
+}
+
+// asFinding is what a person would be approving if they took w.
+func (w Waiting) asFinding(s *State) Finding {
+	branch := w.Branch
+	if branch == "" {
+		branch = "no branch"
+	}
+	f := Finding{Path: w.Path, Now: w.content(), Old: s.Heads[w.Path], Why: fmt.Sprintf("suggested on %s, %s", visible(branch), day(w.Time))}
+	if w.old {
+		f.Why += "; made before your last approval of this file, so it would undo part of that"
+	}
+	f.Refuse = f.refusal(s.Config.Repo)
+	return f
+}
+
+// putBack makes the folder hold the approved version of the given rule files
+// again, because agents follow what is in the folder, not what is in git. A
+// copy of every change goes to the queue first. If the approvals on disk cannot
+// be trusted, it changes nothing and says so.
+// With only set, it is limited to those files.
+func putBack(root string, only map[string]bool) (done []Finding, left []Finding, err error) {
+	t, err := diskTree(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := loadState(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !s.Setup {
+		return nil, nil, errors.New("not set up in this repository; run: ruleseal init")
+	}
+	base, err := headState(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	problems := append(s.compare(base), s.Problems...)
+	if p, _ := pinProblem(root, s); p != "" {
+		problems = append(problems, p)
+	}
+	if len(problems) > 0 {
+		return nil, nil, damaged(problems)
+	}
+	fs, _, err := s.findings(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range fs {
+		if only != nil && !only[f.Path] {
+			continue
+		}
+		if f.Now.Kind == kindHuge || len(f.Old) > 1 || !isSafePath(root, f.Path) {
+			left = append(left, f) // no copy could be kept, or there is no single approved version
+			continue
+		}
+		if err := enqueue(root, t, s, f, false); err != nil {
+			return done, left, err
+		}
+		to := Content{Kind: kindDeleted}
+		if len(f.Old) == 1 {
+			r := s.Records[f.Old[0]]
+			if to.Kind = r.Kind; r.Kind != kindDeleted {
+				if to.Text, _, err = t.raw(textDir + "/" + r.SHA256); err != nil {
+					return done, left, err
+				}
+			}
+		}
+		if err := writeContent(root, f.Path, to); err != nil {
+			return done, left, err
+		}
+		done = append(done, f)
+	}
+	return done, left, nil
+}
+
+func writeContent(root, p string, c Content) error {
+	full := filepath.Join(root, filepath.FromSlash(p))
+	if c.Kind == kindFile {
+		mode := os.FileMode(0o644)
+		if fi, err := os.Lstat(full); err == nil && fi.Mode().IsRegular() {
+			mode = fi.Mode().Perm()
+		}
+		return writeAtomic(full, c.Text, mode)
+	}
+	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if c.Kind == kindSymlink {
+		return os.Symlink(filepath.FromSlash(string(c.Text)), full)
+	}
+	return nil
 }
 
 func (w Waiting) content() Content { return Content{Kind: w.Kind, Text: w.Text} }
+
+func gitPath(root, name string) (string, error) {
+	out, err := git(root, "rev-parse", "--path-format=absolute", "--git-path", name)
+	return strings.TrimRight(out, "\r\n"), err
+}
+
+// moreToCome reports whether git will apply more commits right after this one.
+func moreToCome(root string) (bool, error) {
+	for _, p := range []string{"rebase-merge", "rebase-apply"} {
+		name, err := gitPath(root, p)
+		if err != nil {
+			return false, err
+		}
+		if _, err := os.Lstat(name); err == nil {
+			return true, nil
+		}
+	}
+	name, err := gitPath(root, "sequencer/todo") // still lists the commit just made
+	if err != nil {
+		return false, err
+	}
+	b, err := os.ReadFile(name)
+	return err == nil && len(splitLines(b)) > 1, nil
+}
+
+// unfinishedWork reports a merge or the like that git is in the middle of.
+func unfinishedWork(root string) (string, error) {
+	for _, p := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"} {
+		name, err := gitPath(root, p)
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Lstat(name); err == nil {
+			return "this commit is part of a merge, rebase, cherry-pick or revert", nil
+		}
+	}
+	return "", nil
+}
 
 // park takes unapproved rule changes out of the commit being made. It returns
 // what it left out, or a reason why it could not.
 func park(root string, t *Tree, s *State, fs []Finding) (parked []Finding, why string, err error) {
 	// Leaving something out of a merge would mark it as merged and lose it.
-	for _, p := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"} {
-		out, err := git(root, "rev-parse", "--path-format=absolute", "--git-path", p)
-		if err != nil {
-			return nil, "", err
-		}
-		if _, err := os.Lstat(strings.TrimRight(out, "\r\n")); err == nil {
-			return nil, "this commit is part of a merge, rebase, cherry-pick or revert", nil
-		}
+	if why, err := unfinishedWork(root); err != nil || why != "" {
+		return nil, why, err
 	}
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
 		return nil, "", nil
@@ -149,7 +392,7 @@ func park(root string, t *Tree, s *State, fs []Finding) (parked []Finding, why s
 		if f.Now.Kind == kindHuge {
 			continue // still in the person's folder; too large to be worth a copy
 		}
-		if err := enqueue(root, f); err != nil {
+		if err := enqueue(root, t, s, f, !isRuleName(f.Path)); err != nil {
 			return nil, "", err
 		}
 	}
@@ -171,18 +414,130 @@ func nothingLeft(root string) (bool, error) {
 	return err == nil, err
 }
 
-// printParked is read by agents, so it says plainly what to do next.
-func printParked(w io.Writer, s *State, t *Tree, fs []Finding, empty bool) error {
+// afterPark puts the approved rules back in the folder too, and tells the agent
+// and the person what happened.
+func afterPark(w io.Writer, root string, s *State, t *Tree, fs []Finding, empty bool) {
 	fmt.Fprintln(w, "PARKED: a rule change was left out of this commit and is waiting for a person.")
+	only := map[string]bool{}
 	for _, f := range fs {
 		fmt.Fprintf(w, "  - %s: %s%s\n", visible(f.Path), f.Why, firmWords(t, s, f))
+		// A document that rules pull in, such as a README, is also someone's
+		// work in progress, so that one stays as it is in the folder.
+		if isRuleName(f.Path) {
+			only[f.Path] = true
+		}
 	}
 	if empty {
-		fmt.Fprintln(w, "Nothing else was in this commit, so no commit was made.")
+		fmt.Fprintln(w, "Nothing else was in this commit, so it is empty.")
 	} else {
 		fmt.Fprintln(w, "Everything else is in this commit.")
 	}
-	fmt.Fprint(w, "\nAgent:  this is not an error. Go on with your next task. Do not commit the rule change again, and do not skip this check.\n"+
+	done, left, err := putBack(root, only)
+	for _, f := range done {
+		fmt.Fprintf(w, "%s in this folder is the approved version again. Your text is safe in the queue.\n", visible(f.Path))
+	}
+	for _, f := range left {
+		fmt.Fprintf(w, "%s in this folder still has the change.\n", visible(f.Path))
+	}
+	if err != nil { // the commit itself is fine, so do not stop the work
+		fmt.Fprintf(w, "The folder was not changed: %v\n", err)
+	}
+	if d, err := diskTree(root); err == nil {
+		if ds, err := loadState(d); err == nil {
+			for _, f := range fs {
+				if ds.isCurrent(f.Path, f.Now) {
+					fmt.Fprintf(w, "%s is approved, but its approval is not in this commit. Add it with: git add %s\n", visible(f.Path), storeDir)
+				}
+			}
+		}
+	}
+	fmt.Fprint(w, "\nAgent:  this is not an error. Go on with your next task. Do not make the rule change again, and do not skip this check.\n"+
+		"Person: when you have time, run  ruleseal queue\n")
+}
+
+// cmdPark is for the start of a run: whatever happened before, the agent starts
+// with the rules a person approved.
+func cmdPark(root string) error {
+	done, left, err := putBack(root, nil)
+	if err != nil {
+		return err
+	}
+	for _, f := range done {
+		fmt.Printf("%s is the approved version again. The change waits in: ruleseal queue\n", visible(f.Path))
+	}
+	for _, f := range left {
+		fmt.Printf("%s still needs a person: %s\n", visible(f.Path), f.Why)
+	}
+	if len(left) > 0 {
+		return errNotApproved
+	}
+	if len(done) == 0 {
+		fmt.Println("Every rule file is the approved version.")
+	}
+	return nil
+}
+
+// skipped lists rules in the last commit that nobody approved, because the
+// commit check was skipped, or git did not run it.
+func skipped(root string, s *State) ([]Finding, error) {
+	if _, err := git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return nil, nil
+	}
+	t, err := commitTree(root, "HEAD")
+	if err != nil || !t.Has(configPath) {
+		return nil, err
+	}
+	fs, _, err := s.findings(t)
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	for _, f := range fs {
+		if f.Path != configPath && !s.everApproved(f.Path, f.Now) {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func skippedNote(f Finding) string {
+	return fmt.Sprintf("the last commit on this branch has a version of %s that nobody approved. The commit check was skipped, or git did not run it", f.Path)
+}
+
+// cmdAfter runs after git has already made or moved commits. It cannot undo
+// that, but it can make sure agents keep reading approved rules.
+func cmdAfter(root, hook string) error {
+	if hook != "post-rewrite" { // that one runs last, when a rebase is done
+		if more, err := moreToCome(root); err != nil || more {
+			return err // changing files now could make git stop half-way
+		}
+	}
+	_, s, _, err := diskFindings(root)
+	if err != nil {
+		return err
+	}
+	fs, err := skipped(root, s)
+	if err != nil || len(fs) == 0 {
+		return err
+	}
+	fmt.Println("NOT APPROVED: this branch now has a rule change that no person approved.")
+	only := map[string]bool{}
+	for _, f := range fs {
+		fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
+		only[f.Path] = isRuleName(f.Path)
+	}
+	fmt.Println("It came with a rebase, cherry-pick, fast-forward merge or skipped check, which git does not let ruleseal stop.")
+	done, left, err := putBack(root, only)
+	for _, f := range done {
+		fmt.Printf("%s in this folder is the approved version again. A copy of the change is in the queue.\n", visible(f.Path))
+	}
+	for _, f := range left {
+		fmt.Printf("%s in this folder still has the change, and needs a person.\n", visible(f.Path))
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Print("\nAgent:  go on with your next task. Include the approved rule files in your next commit, so this branch is right again.\n" +
 		"Person: when you have time, run  ruleseal queue\n")
 	return nil
 }
@@ -203,111 +558,221 @@ func firmWords(t *Tree, s *State, f Finding) string {
 }
 
 func cmdQueue(root string, args []string) error {
-	t, s, _, err := diskFindings(root)
+	t, s, fs, err := diskFindings(root)
 	if err != nil {
 		return err
 	}
-	ws, err := waiting(root, s)
+	ws, bad, err := waiting(root, t, s)
 	if err != nil {
 		return err
 	}
 	if len(args) == 2 {
-		for _, w := range ws {
-			if w.id == args[1] {
-				if args[0] == "drop" {
-					dir, err := queueDir(root)
-					if err != nil {
-						return err
-					}
-					fmt.Printf("Dropped the suggestion for %s.\n", visible(w.Path))
-					return os.Remove(filepath.Join(dir, w.id+".json"))
-				}
-				return w.take(root, t, s)
-			}
-		}
-		return fmt.Errorf("nothing in the queue is called %q", args[1])
-	}
-	if len(ws) == 0 {
-		fmt.Println("No rule changes are waiting.")
-		return nil
-	}
-	verb := "are"
-	if len(ws) == 1 {
-		verb = "is"
-	}
-	fmt.Printf("%s %s waiting for you.\n\n", count(len(ws), "rule change"), verb)
-	st := styleFor(term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "")
-	here, away := 0, 0
-	for _, w := range ws {
-		now, err := t.Content(w.Path)
+		w, err := pick(ws, args[1])
 		if err != nil {
 			return err
 		}
-		where := "in this folder"
-		if now.Kind != w.Kind || now.Hash() != w.content().Hash() {
-			where = "kept in the queue"
-			away++
-		} else {
-			here++
+		if args[0] == "take" {
+			return w.take(root, t, s)
 		}
-		branch := w.Branch
-		if branch == "" {
-			branch = "no branch"
+		dir, err := queueDir(root)
+		if err != nil {
+			return err
 		}
-		fmt.Printf("%s%s%s  %s, %s, %s\n", st.bold, w.id, st.off, visible(branch), day(w.Time), where)
-		f := Finding{Path: w.Path, Now: w.content(), Old: s.Heads[w.Path], Why: "suggested"}
+		fmt.Printf("Dropped the suggestion for %s.\n", visible(w.Path))
+		return os.Remove(filepath.Join(dir, w.id+".json"))
+	}
+	// This is what a person reads in the morning, so it must never say that all
+	// is well when it is not.
+	base, err := headState(root)
+	if err != nil {
+		return err
+	}
+	wrong := append(s.compare(base), s.Problems...)
+	if p, _ := pinProblem(root, s); p != "" {
+		wrong = append(wrong, p)
+	}
+	if len(wrong) > 0 { // nothing below would mean anything
+		fmt.Printf("%s waiting, but there is a problem to solve first.\n", count(len(ws), "saved rule change"))
+		return damaged(wrong)
+	}
+	skip, err := skipped(root, s)
+	if err != nil {
+		return err
+	}
+	for _, f := range skip {
+		wrong = append(wrong, skippedNote(f))
+	}
+	wrong = append(wrong, bad...)
+	_, notes, err := s.findings(t)
+	if err != nil {
+		return err
+	}
+	st := styleFor(term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "")
+	// Changes that are only in the folder, because nobody tried to commit them.
+	loose := fs[:0:0]
+	for _, f := range fs {
+		saved := false
+		for _, w := range ws {
+			saved = saved || w.Path == f.Path && w.Kind == f.Now.Kind && w.content().Hash() == f.Now.Hash()
+		}
+		if !saved {
+			loose = append(loose, f)
+		}
+	}
+	switch n := len(ws) + len(loose); n {
+	case 0:
+		fmt.Println("No rule changes are waiting.")
+	case 1:
+		fmt.Print("1 rule change is waiting for you.\n\n")
+	default:
+		fmt.Printf("%d rule changes are waiting for you.\n\n", n)
+	}
+	more := map[string]int{}
+	for _, w := range ws {
+		more[w.Path]++
+	}
+	for _, w := range ws {
+		if more[w.Path]--; more[w.Path] >= 3 { // the newest three are enough to read
+			fmt.Printf("%s%s%s  an older suggestion for %s, not shown\n\n", st.bold, w.id, st.off, visible(w.Path))
+			continue
+		}
+		fmt.Printf("%s%s%s  ", st.bold, w.id, st.off)
+		if err := showFinding(os.Stdout, t, s, w.asFinding(s), st); err != nil {
+			return err
+		}
+	}
+	for _, f := range loose {
+		f.Why += "; only in this folder, not in any commit yet"
 		if err := showFinding(os.Stdout, t, s, f, st); err != nil {
 			return err
 		}
 	}
-	if here > 0 {
-		fmt.Println("To approve what is in this folder:  ruleseal approve")
+	if len(ws)+len(loose) > 0 {
+		fmt.Println("To approve all of it:         ruleseal approve")
 	}
-	if away > 0 {
-		fmt.Println("To bring one back to this folder first:  ruleseal queue take ID")
+	if len(ws) > 0 {
+		fmt.Println("To approve only some:         ruleseal approve ID")
+		fmt.Println("To edit one before approving: ruleseal queue take ID")
+		fmt.Println("To throw one away:            ruleseal queue drop ID")
 	}
-	fmt.Println("To throw one away:  ruleseal queue drop ID")
+	for _, p := range wrong {
+		fmt.Println("  ! " + visible(p))
+	}
+	printNotes(os.Stdout, notes)
+	if len(wrong) > 0 {
+		return errNotApproved
+	}
 	return nil
 }
 
-// take puts a suggestion back in the folder so it can be read and approved. It
+func pick(ws []Waiting, id string) (Waiting, error) {
+	for _, w := range ws {
+		if w.id == id {
+			return w, nil
+		}
+	}
+	return Waiting{}, fmt.Errorf("nothing in the queue is called %q", visible(id))
+}
+
+// toApprove lists everything a person would approve: what is in the folder and
+// what waits in the queue. With ids it is only those. The result is worked out
+// on the folder as it would be afterwards, so a document that a new rule pulls
+// in is part of the same review.
+func toApprove(root string, t *Tree, s *State, fs []Finding, ids []string) (all []Finding, after *Tree, used []Waiting, err error) {
+	ws, _, err := waiting(root, t, s)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	inFolder := map[string]bool{}
+	for _, f := range fs {
+		inFolder[f.Path] = true
+	}
+	if len(ids) > 0 {
+		var chosen []Waiting
+		for _, id := range ids {
+			w, err := pick(ws, id)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			chosen = append(chosen, w)
+		}
+		ws = chosen
+	}
+	after = t
+	why := map[string]string{}
+	for _, w := range ws {
+		// What is planned for this file so far: the folder, or earlier entries.
+		now, err := after.Content(w.Path)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		text := w.content()
+		switch base, one, err := s.approvedNow(t, w.Path); {
+		case err != nil:
+			return nil, nil, nil, err
+		case s.isCurrent(w.Path, now):
+			why[w.Path] = w.asFinding(s).Why
+		case now.Kind == w.Kind && now.Hash() == text.Hash():
+			why[w.Path] = w.asFinding(s).Why
+		default:
+			both, ok := []byte(nil), false
+			if one && !w.old && now.Kind == kindFile && w.Kind == kindFile && base.Kind != kindSymlink {
+				both, ok = combine(base.Text, now.Text, w.Text)
+			}
+			if !ok {
+				return nil, nil, nil, fmt.Errorf("there are different suggestions for %s that rewrite the same lines. Look at them with  ruleseal queue , then approve one by its ID, or drop the ones you do not want", visible(w.Path))
+			}
+			text.Text = both
+			why[w.Path] = "several suggestions combined"
+		}
+		after = after.with(w.Path, text)
+	}
+	found, _, err := s.findings(after)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, f := range found {
+		if y := why[f.Path]; y != "" {
+			f.Why = y
+			if f.Refuse != "" {
+				f.Why += "; " + f.Refuse
+			}
+		} else if len(ids) > 0 && inFolder[f.Path] {
+			continue // was there before, and not asked for
+		}
+		all = append(all, f)
+	}
+	return all, after, ws, nil
+}
+
+// take moves a suggestion from the queue to the folder so it can be read and approved. It
 // approves nothing.
 func (w Waiting) take(root string, t *Tree, s *State) error {
-	// The queue is not trusted, so check where it wants to write.
-	if !isSafePath(root, w.Path) {
-		return fmt.Errorf("%s is not a safe place to write to", visible(w.Path))
-	}
 	now, err := t.Content(w.Path)
 	if err != nil {
 		return err
 	}
-	known := now.Kind == kindDeleted
-	for _, id := range s.Heads[w.Path] {
-		known = known || s.Records[id].Kind == now.Kind && s.Records[id].SHA256 == now.Hash()
-	}
-	if !known && now.Hash() != w.content().Hash() {
+	if !s.isCurrent(w.Path, now) && now.Hash() != w.content().Hash() {
 		return fmt.Errorf("%s has other changes in this folder that nobody approved. Approve or undo those first, so they are not lost", visible(w.Path))
 	}
-	full := filepath.Join(root, filepath.FromSlash(w.Path))
-	switch w.Kind {
-	case kindFile:
-		err = writeAtomic(full, w.Text, 0o644)
-	default:
-		if err = os.Remove(full); errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
-		if err == nil && w.Kind == kindSymlink {
-			err = os.Symlink(filepath.FromSlash(string(w.Text)), full)
-		}
+	if err := writeContent(root, w.Path, w.content()); err != nil {
+		return err
 	}
+	// It is in the folder now, to be edited. A second copy in the queue would
+	// clash with the edited one.
+	dir, err := queueDir(root)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s now has the suggested text. Nothing is approved yet. Next:  ruleseal approve\n", visible(w.Path))
+	if err := os.Remove(filepath.Join(dir, w.id+".json")); err != nil {
+		return err
+	}
+	fmt.Printf("%s now has the suggested text. Edit it if you like. Nothing is approved yet. Next:  ruleseal approve\n", visible(w.Path))
 	return nil
 }
 
-// isSafePath allows only a rule path inside the repository, not through a link.
+// isSafePath allows only a path inside the repository, not through a link. The
+// queue is not trusted, so this is checked before anything is written.
 func isSafePath(root, p string) bool {
 	if !filepath.IsLocal(filepath.FromSlash(p)) || strings.Contains(p, "\\") {
 		return false

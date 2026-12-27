@@ -2,13 +2,14 @@
 
 **Your agent can work all night. It can't rewrite its own orders while you sleep.**
 
-Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them. ruleseal lets the agent's work through, holds back its changes to your rules, and shows them to you when you have time.
+Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change for you to read when you have time.
 
 ```text
 2:07  $ git commit -m 'add app, tidy up docs'
       PARKED: a rule change was left out of this commit and is waiting for a person.
         - AGENTS.md: changed since it was approved; removes MUST
       Everything else is in this commit.
+      AGENTS.md in this folder is the approved version again. Your text is safe in the queue.
 
 8:30  $ ruleseal queue
       1 rule change is waiting for you.
@@ -27,8 +28,9 @@ Both are the authors' own accounts.
 
 ## Why trust it with your repo?
 
-- **It never stops your work.** An ordinary commit goes through without the rule change. Only merging or rebasing an unapproved rule stops, because leaving it out there would lose it.
-- **It leaves your files and hooks alone.** It doesn't touch the edit in your folder. Your own hook keeps running, and `ruleseal uninstall` puts it back as it was.
+- **It doesn't stop your work.** A commit goes through without the rule change. Only a merge that would bring in an unapproved rule stops, because leaving it out there would lose it.
+- **It doesn't lose text.** Before it puts an approved rule file back, it saves the edit in the queue. It never changes your code.
+- **It respects your hooks.** They keep running, and `ruleseal uninstall` puts them back as they were.
 - **You don't have to trust its signatures.** They are standard OpenSSH, so `ssh-keygen -Y verify` can check them.
 - **It is free and local.** No account, no server, no AI, no network calls. A test watches for network use.
 - **Leaving is easy.** Run `ruleseal uninstall` and delete `.ruleseal`. Your rule files stay as they are.
@@ -43,6 +45,7 @@ Not released yet. Build it with Go 1.26.12 or newer: `go build -o ruleseal .` an
 ruleseal init       protect the rule files in this repository
 ruleseal queue      rule changes waiting for you
 ruleseal approve    read the changes, then sign them all with one passphrase
+ruleseal park       put the approved rules back, keep changes in the queue
 ruleseal check      is every rule file the version you approved?
 ruleseal diff       show what changed
 ruleseal log        every approval, its reason, and what it replaced
@@ -50,6 +53,8 @@ ruleseal key        make your key, or show the line to share
 ruleseal add-approver NAME KEY   let someone else approve too
 ruleseal uninstall  remove the commit check
 ```
+
+If you run agents in a loop, start each round with `ruleseal park`. Then every session begins with the rules you approved, even if the last one edited them and never committed.
 
 It helps to tell your agents about it. Add this to your rules before you run `init`:
 
@@ -65,9 +70,9 @@ The pull request that first adds ruleseal is blocked until you say whose key it 
 
 ## What it protects
 
-`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and Cursor, Windsurf, Devin, Cline and Claude rule folders, in any subfolder. Also files inside the repository that they pull in with `@path` or a link, and the ruleseal workflow itself.
+`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and Cursor, Windsurf, Devin, Cline and Claude rule folders, in any subfolder. Also documents inside the repository that they pull in with `@path` or a link, and the ruleseal workflow itself.
 
-Two things it can see but not protect: rules that live **outside** the repository (such as `@~/my-rules.md`), and rules inside **another repository** nested in yours, such as a submodule. It tells you when it finds one.
+Some things it can see but not protect, and it tells you when it finds one: rules **outside** the repository (such as `@~/my-rules.md`), rules inside **another repository** nested in yours, rule files that **git ignores**, and work files such as `package.json` that your rules pull in.
 
 ## How it works
 

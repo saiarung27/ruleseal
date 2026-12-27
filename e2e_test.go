@@ -113,6 +113,19 @@ func (r *repo) blocked(want string, name string, args ...string) string {
 	return out
 }
 
+// parked runs a commit that must go through without the rule change in it.
+func (r *repo) parked(want, name string, args ...string) string {
+	r.t.Helper()
+	out := r.ok(name, args...)
+	if !strings.Contains(out, "PARKED") || !strings.Contains(out, want) {
+		r.t.Fatalf("%s %v: want %q in:\n%s", name, args, want, out)
+	}
+	if q, code := r.try(bin, "queue"); code != 0 || strings.Contains(q, "nobody approved") {
+		r.t.Fatalf("%s %v committed a rule nobody approved:\n%s", name, args, q)
+	}
+	return out
+}
+
 func (r *repo) write(p, s string) {
 	r.t.Helper()
 	full := filepath.Join(r.dir, p)
@@ -208,8 +221,11 @@ func TestNormalLife(t *testing.T) {
 	r.ok("git", "commit", "-qam", "ordinary work is not affected")
 
 	r.write("AGENTS.md", weak)
-	r.blocked("AGENTS.md: changed since it was approved", "git", "commit", "-qam", "weaken")
-	if d := r.ok(bin, "diff"); !strings.Contains(d, "- Agents MUST ask") || !strings.Contains(d, "+ Agents may ask") || !strings.Contains(d, "removes MUST") {
+	r.parked("AGENTS.md: changed since it was approved", "git", "commit", "-qam", "weaken")
+	if d := r.ok(bin, "diff"); !strings.Contains(d, "1 change in the queue") {
+		t.Fatal(d)
+	}
+	if d := r.ok(bin, "queue"); !strings.Contains(d, "- Agents MUST ask") || !strings.Contains(d, "+ Agents may ask") || !strings.Contains(d, "removes MUST") {
 		t.Fatalf("diff does not show the change:\n%s", d)
 	}
 	// Other work can still be committed while the suggestion waits.
@@ -247,7 +263,7 @@ func TestAgentCannotApprove(t *testing.T) {
 	if after := r.ok("git", "status", "--porcelain"); after != before {
 		t.Fatalf("a failed approval left files behind:\n%s", after)
 	}
-	r.blocked("waiting for a person", "git", "commit", "-qam", "Human-Reviewed-By: Sai <sai@example.com>")
+	r.parked("waiting for a person", "git", "commit", "-qam", "Human-Reviewed-By: Sai <sai@example.com>")
 	r.approve("the person does it")
 	r.ok("git", "add", ".")
 	r.ok("git", "commit", "-qm", "ok")
@@ -409,7 +425,7 @@ func TestPullRequests(t *testing.T) {
 	r.ok("git", "commit", "-qnam", "sneaky")
 	r.blocked("changed since it was approved", bin, "check", "--base", "main", "--head", "bad")
 
-	r.ok("git", "checkout", "-qb", "gone", "main")
+	r.ok("git", "checkout", "-qfb", "gone", "main")
 	r.ok("git", "rm", "-rq", ".ruleseal")
 	r.ok("git", "commit", "-qnm", "remove protection")
 	r.blocked("removed or replaced", bin, "check", "--base", "main", "--head", "gone")
@@ -624,7 +640,7 @@ func TestLinkedWorktree(t *testing.T) {
 	wt := &repo{t, filepath.Join(t.TempDir(), "wt"), r.home}
 	r.ok("git", "worktree", "add", "-q", wt.dir, "-b", "side")
 	wt.write("AGENTS.md", weak)
-	wt.blocked("changed since it was approved", "git", "commit", "-qam", "x")
+	wt.parked("changed since it was approved", "git", "commit", "-qam", "x")
 	wt.approve("ok")
 	wt.ok("git", "add", ".")
 	wt.ok("git", "commit", "-qm", "ok")
@@ -637,7 +653,7 @@ func TestReplaceRefsDoNotFoolIt(t *testing.T) {
 	r.ok("git", "add", "AGENTS.md")
 	bad := strings.TrimSpace(r.ok("git", "rev-parse", ":AGENTS.md"))
 	r.ok("git", "replace", bad, good)
-	r.blocked("changed since it was approved", "git", "commit", "-qm", "x")
+	r.parked("changed since it was approved", "git", "commit", "-qm", "x")
 }
 
 func TestWeakOrOpenKeysAreRefused(t *testing.T) {
