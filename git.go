@@ -81,6 +81,16 @@ type blobReader struct {
 	out *bufio.Reader
 }
 
+var running []func() // how to end each git process that is still reading
+
+// stopGit ends them early. Otherwise they end together with this program.
+func stopGit() {
+	for _, stop := range running {
+		stop()
+	}
+	running = nil
+}
+
 func (t *Tree) blob(oid string) ([]byte, error) {
 	if t.blobs == nil {
 		c := gitCommand(t.root, "cat-file", "--batch") // ends when this program does
@@ -96,6 +106,7 @@ func (t *Tree) blob(oid string) ([]byte, error) {
 			return nil, err
 		}
 		t.blobs = &blobReader{in, bufio.NewReader(out)}
+		running = append(running, func() { in.Close(); _ = c.Wait() })
 	}
 	if _, err := fmt.Fprintln(t.blobs.in, oid); err != nil {
 		return nil, err

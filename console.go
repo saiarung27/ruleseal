@@ -15,9 +15,27 @@ import (
 
 // console is the real terminal. Approval always talks to it directly, never to
 // pipes, so output an agent redirects cannot hide what is being approved.
-type console struct{ in, out *os.File }
+type console struct {
+	in, out *os.File
+	script  []string // only in the demo: what its made-up person types
+}
+
+// stage is the console of the demo's made-up person. Only demo.go sets it.
+var stage *console
+
+func (c *console) next() (string, error) {
+	if len(c.script) == 0 {
+		return "", errors.New("the demo has no answer left")
+	}
+	a := c.script[0]
+	c.script = c.script[1:]
+	return a, nil
+}
 
 func openConsole() (*console, error) {
+	if stage != nil {
+		return stage, nil
+	}
 	no := errors.New("approving needs a person at a terminal")
 	if runtime.GOOS == "windows" {
 		in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
@@ -28,18 +46,23 @@ func openConsole() (*console, error) {
 		if err != nil {
 			return nil, no
 		}
-		return &console{in, out}, nil
+		return &console{in: in, out: out}, nil
 	}
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, no
 	}
-	return &console{f, f}, nil
+	return &console{in: f, out: f}, nil
 }
 
 // secret reads a passphrase without showing it. Typing is hidden before the
 // prompt appears, because a password manager can paste the moment it does.
 func (c *console) secret(prompt string) ([]byte, error) {
+	if c.in == nil {
+		a, err := c.next()
+		fmt.Fprintln(c.out, prompt+strings.Repeat("*", 12))
+		return []byte(a), err
+	}
 	fd := int(c.in.Fd())
 	before, err := term.GetState(fd)
 	if err != nil {
@@ -71,6 +94,11 @@ func (c *console) secret(prompt string) ([]byte, error) {
 }
 
 func (c *console) line(prompt string) (string, error) {
+	if c.in == nil {
+		a, err := c.next()
+		fmt.Fprintln(c.out, prompt+a)
+		return a, err
+	}
 	fmt.Fprint(c.out, prompt)
 	s, err := bufio.NewReader(c.in).ReadString('\n')
 	return strings.TrimSpace(s), err

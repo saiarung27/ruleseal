@@ -21,6 +21,8 @@ Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and t
 
 Say yes with one passphrase, or throw it away.
 
+**See it for yourself in under a minute:** `ruleseal demo` plays this night in a throwaway folder. It needs no setup, key or AI account, and doesn't touch your files.
+
 ## Who changed your rules so far?
 
 Find out now. No setup, no key, and it only reads your git history. For example:
@@ -58,6 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh
 On Windows, download the program from the release page.
 
 ```text
+ruleseal demo       see it work in a throwaway folder
 ruleseal history    who changed your rules so far
 ruleseal init       protect the rule files in this repository
 ruleseal queue      rule changes waiting for you
@@ -118,7 +121,7 @@ More answers are in the [FAQ](FAQ.md), including how this differs from GPG-signe
 
 ## Test it
 
-`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `python3 demo/demo.py ./ruleseal` plays the night above.
+`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `ruleseal demo` plays the night above.
 
 ## License
 

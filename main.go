@@ -22,6 +22,7 @@ var version = "0.1.0-dev" // set by release.sh
 
 const usage = `ruleseal: agents can suggest changes to their rules, only you can approve them.
 
+  ruleseal demo                 see it work in a throwaway folder (no setup needed)
   ruleseal history              who changed your rules so far (no setup needed)
 
   ruleseal init                 protect the rule files in this repository
@@ -76,6 +77,9 @@ func run(args []string) error {
 			return err
 		}
 		return cmdAddApprover(root, args[1], strings.Join(args[2:], " "))
+	}
+	if args[0] == "demo" && len(args) == 1 {
+		return cmdDemo()
 	}
 	if args[0] == "history" {
 		if len(args) > 2 || len(args) == 2 && args[1] != "--all" {
@@ -440,7 +444,7 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	}
 	// Show the change on the terminal itself. Printing it to stdout would let
 	// an agent hide it and leave only the passphrase prompt on screen.
-	st := styleFor(true)
+	st := styleFor(term.IsTerminal(int(c.out.Fd())) && os.Getenv("NO_COLOR") == "")
 	for _, f := range fs {
 		if err := showFinding(c.out, t, s, f, st); err != nil {
 			return err
