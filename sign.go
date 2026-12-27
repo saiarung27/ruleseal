@@ -106,7 +106,12 @@ func parseKeyLine(s string) (ssh.PublicKey, error) {
 // ---- the approver's own key, outside any repository ----
 
 func userDir() (string, error) {
-	if d := os.Getenv("RULESEAL_HOME"); d != "" {
+	if d, ok := os.LookupEnv("RULESEAL_HOME"); ok {
+		// Falling back to the usual folder here would quietly skip the check
+		// that this clone still has the approvers you set up.
+		if !filepath.IsAbs(d) {
+			return "", errors.New("RULESEAL_HOME must be a full path, or not set at all")
+		}
 		return d, nil
 	}
 	d, err := os.UserConfigDir()

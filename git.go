@@ -58,8 +58,10 @@ func repoRoot() (string, error) {
 // files, or a commit. Everything the tool decides is decided from a Tree, so
 // the same rules apply before a commit and on a pull request.
 type Tree struct {
-	root  string
-	files map[string]treeFile // slash-separated paths
+	root   string
+	disk   bool
+	files  map[string]treeFile // slash-separated paths
+	nested []string            // submodules and other repositories inside this one
 }
 
 type treeFile struct {
@@ -134,10 +136,14 @@ func diskTree(root string) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tree{root: root, files: map[string]treeFile{}}
+	t := &Tree{root: root, disk: true, files: map[string]treeFile{}}
 	add := func(p string) {
 		fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p)))
-		if err != nil || fi.IsDir() {
+		if err != nil {
+			return
+		}
+		if fi.IsDir() { // git lists a folder only when it is another repository
+			t.nested = append(t.nested, strings.TrimSuffix(p, "/"))
 			return
 		}
 		t.files[p] = treeFile{symlink: fi.Mode()&os.ModeSymlink != 0}
@@ -168,7 +174,11 @@ func stagedTree(root string) (*Tree, error) {
 	for _, line := range strings.Split(out, "\x00") {
 		meta, p, ok := strings.Cut(line, "\t")
 		f := strings.Fields(meta)
-		if !ok || len(f) != 3 || f[0] == "160000" {
+		if !ok || len(f) != 3 {
+			continue
+		}
+		if f[0] == "160000" {
+			t.nested = append(t.nested, p)
 			continue
 		}
 		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[1]}
@@ -185,7 +195,11 @@ func commitTree(root, rev string) (*Tree, error) {
 	for _, line := range strings.Split(out, "\x00") {
 		meta, p, ok := strings.Cut(line, "\t")
 		f := strings.Fields(meta)
-		if !ok || len(f) != 3 || f[1] != "blob" {
+		if !ok || len(f) != 3 {
+			continue
+		}
+		if f[1] == "commit" {
+			t.nested = append(t.nested, p)
 			continue
 		}
 		t.files[p] = treeFile{symlink: f[0] == "120000", oid: f[2]}
@@ -226,28 +240,11 @@ func isRuleName(p string) bool {
 
 var importRE = regexp.MustCompile(`(?:^|\s)@([^\s` + "`" + `]+)`)
 
-// linkedPaths returns the in-repo files that a rule file pulls in, either as a
-// symlink or with an @path import. An agent reads those as rules too.
-func linkedPaths(p string, c Content) []string {
-	resolve := func(ref string) string {
-		if ref == "" || strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "~") {
-			return ""
-		}
-		r := path.Join(path.Dir(p), ref)
-		if r == ".." || strings.HasPrefix(r, "../") || strings.HasPrefix(r, storeDir+"/") {
-			return ""
-		}
-		return r
-	}
-	if c.Kind == kindSymlink {
-		if r := resolve(string(c.Text)); r != "" {
-			return []string{r}
-		}
-		return nil
-	}
+// importsIn returns the @path references in a rule file, outside code blocks.
+func importsIn(text []byte) []string {
 	var out []string
 	fenced := false
-	sc := bufio.NewScanner(bytes.NewReader(c.Text))
+	sc := bufio.NewScanner(bytes.NewReader(text))
 	sc.Buffer(make([]byte, 1<<16), 1<<26)
 	for sc.Scan() {
 		line := sc.Text()
@@ -259,65 +256,203 @@ func linkedPaths(p string, c Content) []string {
 			continue
 		}
 		for _, m := range importRE.FindAllStringSubmatch(line, -1) {
-			for _, ref := range []string{m[1], strings.TrimRight(m[1], ".,;:!?)")} {
-				if r := resolve(ref); r != "" {
-					out = append(out, r)
-				}
+			out = append(out, m[1])
+			if t := strings.TrimRight(m[1], ".,;:!?)"); t != m[1] {
+				out = append(out, t)
 			}
 		}
 	}
 	return out
 }
 
-// rulePaths lists every protected path in a tree. known holds paths that have
-// been approved before, so that deleting a rule file is noticed.
-func rulePaths(t *Tree, known map[string]bool) ([]string, error) {
-	set := map[string]bool{}
+func leavesRepo(p string) bool {
+	return p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") ||
+		len(p) > 1 && p[1] == ':'
+}
+
+// follow resolves p through every symlink in the tree. It returns the links on
+// the way and the final path, or outside=true if the path leaves the repo.
+func (t *Tree) follow(p string) (links []string, final string, outside bool, err error) {
+	for hop := 0; hop < 40; hop++ {
+		parts := strings.Split(p, "/")
+		moved := false
+		for i := range parts {
+			prefix := strings.Join(parts[:i+1], "/")
+			if f, ok := t.files[prefix]; !ok || !f.symlink {
+				continue
+			}
+			target, _, err := t.raw(prefix)
+			if err != nil {
+				return nil, "", false, err
+			}
+			links = append(links, prefix)
+			if leavesRepo(string(target)) && !strings.HasPrefix(string(target), "..") {
+				return links, "", true, nil
+			}
+			p = path.Join(append([]string{path.Dir(prefix), string(target)}, parts[i+1:]...)...)
+			if leavesRepo(p) {
+				return links, "", true, nil
+			}
+			moved = true
+			break
+		}
+		if !moved {
+			return links, p, false, nil
+		}
+	}
+	return links, "", true, nil // a loop of links leads nowhere we can check
+}
+
+// holdsRules reports whether a link at p could stand in for a rules folder.
+func holdsRules(p string) bool {
+	switch strings.ToLower(path.Base(p)) {
+	case ".claude", ".cursor", ".github", ".windsurf", ".devin":
+		return true
+	}
+	return isRuleName(p + "/x.md")
+}
+
+// rulePaths lists every protected path in a tree, and notes on rules it can see
+// but not protect. known holds paths that have been approved before, so that
+// deleting a rule file is noticed.
+func rulePaths(t *Tree, known map[string]bool) (paths, notes []string, err error) {
+	set, noted := map[string]bool{}, map[string]bool{}
 	var queue []string
 	push := func(p string) {
-		if !set[p] {
+		if !set[p] && !strings.HasPrefix(p, storeDir+"/") {
 			set[p] = true
 			queue = append(queue, p)
 		}
 	}
+	note := func(f string, a ...any) {
+		if n := fmt.Sprintf(f, a...); !noted[n] {
+			noted[n] = true
+			notes = append(notes, n)
+		}
+	}
+	// macOS and Windows open docs/a.md when a rule says Docs/A.md, so match
+	// names without looking at case.
+	fold := map[string][]string{}
 	for p := range t.files {
-		if isRuleName(p) && !strings.HasPrefix(p, storeDir+"/") {
+		fold[strings.ToLower(p)] = append(fold[strings.ToLower(p)], p)
+	}
+	for p := range known {
+		if !t.Has(p) {
+			fold[strings.ToLower(p)] = append(fold[strings.ToLower(p)], p)
+		}
+	}
+	// reach adds whatever an agent would read at p.
+	reach := func(from, p string) error {
+		links, final, outside, err := t.follow(p)
+		if err != nil {
+			return err
+		}
+		for _, l := range links {
+			push(l)
+		}
+		if outside {
+			note("%s leads to a file outside this repository, which ruleseal cannot protect", from)
+			return nil
+		}
+		for _, q := range fold[strings.ToLower(final)] {
+			push(q)
+		}
+		return nil
+	}
+	for p, f := range t.files {
+		if strings.HasPrefix(p, storeDir+"/") {
+			continue
+		}
+		if isRuleName(p) || f.symlink && holdsRules(p) {
 			push(p)
 		}
 	}
 	for p := range known {
-		if isRuleName(p) || p == configPath {
+		if isRuleName(p) || holdsRules(p) {
 			push(p)
 		}
 	}
-	if t.Has(configPath) {
-		push(configPath)
+	if t.Has(configPath) || known[configPath] {
+		set[configPath] = true
 	}
 	for len(queue) > 0 {
 		p := queue[0]
 		queue = queue[1:]
-		if p == configPath {
-			continue
-		}
 		c, err := t.Content(p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if c.Kind == kindDeleted {
+		if c.Kind == kindSymlink {
+			if err := reach(p, p); err != nil {
+				return nil, nil, err
+			}
+			_, final, outside, err := t.follow(p)
+			if err != nil {
+				return nil, nil, err
+			}
+			if outside {
+				continue
+			}
+			inFolder := func(q string) { // a linked folder: its files are rules under the link's name
+				if rest, ok := strings.CutPrefix(q, final+"/"); ok && (isRuleName(p+"/"+rest) || holdsRules(p+"/"+rest) && t.files[q].symlink) {
+					push(q)
+				}
+			}
+			for q := range t.files {
+				inFolder(q)
+			}
+			for q := range known {
+				inFolder(q)
+			}
+			if c, err = t.Content(final); err != nil {
+				return nil, nil, err
+			}
+		}
+		if c.Kind != kindFile {
 			continue
 		}
-		for _, l := range linkedPaths(p, c) {
-			if t.Has(l) || known[l] {
-				push(l)
+		for _, ref := range importsIn(c.Text) {
+			full := path.Join(path.Dir(p), ref)
+			if strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "~") || leavesRepo(full) {
+				switch ext := strings.ToLower(path.Ext(ref)); {
+				case strings.HasPrefix(ref, "/") && ext != ".md" && ext != ".mdc" && ext != ".txt":
+					// "@/components" is a common code alias, not an import.
+				default:
+					note("%s pulls in %s, which is outside this repository, so ruleseal cannot protect it", p, ref)
+				}
+				continue
+			}
+			if err := reach(p, full); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
-	out := make([]string, 0, len(set))
 	for p := range set {
-		out = append(out, p)
+		paths = append(paths, p)
 	}
-	sort.Strings(out)
-	return out, nil
+	for _, n := range t.nested {
+		if t.disk {
+			// A submodule that is not checked out has no files for an agent to read.
+			if _, err := os.Lstat(filepath.Join(t.root, filepath.FromSlash(n), ".git")); err != nil {
+				continue
+			}
+			sub, err := diskTree(filepath.Join(t.root, filepath.FromSlash(n)))
+			if err != nil {
+				return nil, nil, err
+			}
+			has := false
+			for p := range sub.files {
+				has = has || isRuleName(p)
+			}
+			if !has {
+				continue
+			}
+		}
+		note("%s is a separate repository, so rule files inside it are not checked here", n)
+	}
+	sort.Strings(paths)
+	sort.Strings(notes)
+	return paths, notes, nil
 }
 
 func writeAtomic(name string, data []byte, mode os.FileMode) error {

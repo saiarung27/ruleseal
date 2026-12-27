@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -31,9 +33,32 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
+	if !hooksRun() {
+		fmt.Fprintln(os.Stderr, "Git hooks do not run on this machine (core.hooksPath or a wrapper around git is switching them off),\nso these tests cannot prove anything here. Run them on a normal machine.")
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(d)
 	os.Exit(code)
+}
+
+// hooksRun checks with a hand-written hook, not with this program.
+func hooksRun() bool {
+	d, err := os.MkdirTemp("", "hooks")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(d)
+	r := &repo{dir: d, home: d}
+	run := func(name string, args ...string) error {
+		c := exec.Command(name, args...)
+		c.Dir, c.Env = d, r.env()
+		return c.Run()
+	}
+	if run("git", "init", "-q") != nil || os.WriteFile(filepath.Join(d, ".git/hooks/pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755) != nil {
+		return false
+	}
+	return run("git", "commit", "-q", "--allow-empty", "-m", "x") != nil
 }
 
 type repo struct {
@@ -43,7 +68,13 @@ type repo struct {
 }
 
 func (r *repo) env() []string {
-	return append(os.Environ(), "RULESEAL_HOME="+r.home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+	var clean []string
+	for _, v := range os.Environ() { // keep this machine's git settings out of the tests
+		if !strings.HasPrefix(v, "GIT_") && !strings.HasPrefix(v, "RULESEAL_") {
+			clean = append(clean, v)
+		}
+	}
+	return append(clean, "RULESEAL_HOME="+r.home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
 }
 
@@ -391,11 +422,17 @@ func TestPullRequests(t *testing.T) {
 	r.ok("git", "commit", "-qnam", "code only")
 	r.ok(bin, "check", "--base", "main", "--head", "harmless")
 
-	// The pull request that adds protection passes, and shows whose key it is.
+	// The first setup needs a person to say whose key it should be.
 	r.ok("git", "branch", "before", "main~1")
-	if out := r.ok(bin, "check", "--base", "before", "--head", "main"); !strings.Contains(out, "SHA256:") {
-		t.Fatal(out)
+	out := r.blocked("sets up ruleseal for the first time", bin, "check", "--base", "before", "--head", "main")
+	mine := regexp.MustCompile(`SHA256:\S+`).FindString(r.ok(bin, "key"))
+	if !strings.Contains(out, mine) {
+		t.Fatalf("the message must show the fingerprint %s:\n%s", mine, out)
 	}
+	r.ok(bin, "check", "--base", "before", "--head", "main", "--trust", mine)
+	r.blocked("not the one you trust", bin, "check", "--base", "before", "--head", "main", "--trust", "SHA256:someoneelse")
+	r.blocked("not the one you trust", bin, "check", "--base", "main", "--head", "good", "--trust", "SHA256:someoneelse")
+	r.ok(bin, "check", "--base", "main", "--head", "good", "--trust", mine)
 	r.blocked("cannot find commit", bin, "check", "--base", "nonsense")
 }
 
@@ -848,4 +885,232 @@ func TestKeyIsNeverOverwritten(t *testing.T) {
 		t.Fatalf("%v %s", err, msg)
 	}
 	r.ok(bin, "key")
+}
+
+// ---- findings from the first outside audit, 27 December 2026 ----
+
+func (r *repo) link(target, at string) {
+	r.t.Helper()
+	full := filepath.Join(r.dir, at)
+	os.MkdirAll(filepath.Dir(full), 0o755)
+	os.Remove(full)
+	if err := os.Symlink(target, full); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestAuditRulesOutsideTheRepoAreAnnounced(t *testing.T) {
+	const note = "outside this repository"
+	r := protected(t)
+	if out := r.ok(bin, "check"); strings.Contains(out, "Note") {
+		t.Fatalf("a normal repository must have no notes:\n%s", out)
+	}
+	for _, text := range []string{"@../shared.md\n", "@~/rules.md\n", "@/etc/rules.md\n"} {
+		r.write("AGENTS.md", text)
+		if out := r.approve("import"); !strings.Contains(out, note) {
+			t.Fatalf("%q: the person was not told before approving:\n%s", text, out)
+		}
+		if out := r.ok(bin, "check"); !strings.Contains(out, note) {
+			t.Fatalf("%q: check says nothing:\n%s", text, out)
+		}
+	}
+	r.write("AGENTS.md", "Use the `@/x.md` alias. Import from @/components/Button and mail a@b.md\n")
+	if out := r.approve("no imports"); strings.Contains(out, note) {
+		t.Fatalf("false alarm:\n%s", out)
+	}
+	r.link("../elsewhere.md", "CLAUDE.md")
+	if out := r.approve("outside link"); !strings.Contains(out, note) {
+		t.Fatal(out)
+	}
+	r.link("loop-b", "loop-a") // must not hang
+	r.link("loop-a", "loop-b")
+	r.write("AGENTS.md", "@loop-a/x.md\n")
+	r.try(bin, "check")
+}
+
+func TestAuditLinkedFolders(t *testing.T) {
+	r := protected(t)
+	r.write("docs/rules/a.md", "NEVER deploy.\n")
+	r.write("docs/rules/b.md", "ALWAYS test.\n")
+	r.write("docs/notes.md", "not a rule\n")
+	r.link("../docs/rules", ".claude/rules")
+	out := r.blocked("docs/rules/a.md: new rule file", bin, "check")
+	if !strings.Contains(out, ".claude/rules: new rule file") || strings.Contains(out, "notes.md") {
+		t.Fatal(out)
+	}
+	r.approve("shared rules")
+	r.ok(bin, "check")
+	r.write("docs/rules/a.md", "Deploy freely.\n")
+	r.blocked("docs/rules/a.md: changed", bin, "check")
+	os.Remove(filepath.Join(r.dir, "docs/rules/a.md"))
+	r.blocked("docs/rules/a.md: approved rule file is missing", bin, "check")
+	r.write("docs/rules/a.md", "NEVER deploy.\n")
+	r.ok(bin, "check")
+
+	// The whole .claude folder as a link, and an import that goes through one.
+	r.write("cfg/rules/c.md", "MUST log.\n")
+	r.link("cfg", "sub/.claude")
+	os.Remove(filepath.Join(r.dir, "sub/.claude"))
+	r.link("../cfg", "sub/.claude")
+	r.blocked("cfg/rules/c.md: new rule file", bin, "check")
+	r.write("AGENTS.md", rules+"@alias/deep.md\n")
+	r.write("real/deep.md", "MUST ask twice.\n")
+	r.link("real", "alias")
+	out = r.blocked("real/deep.md: new rule file", bin, "check")
+	if !strings.Contains(out, "alias: new rule file") {
+		t.Fatal(out)
+	}
+}
+
+func TestAuditImportInAnotherCase(t *testing.T) {
+	r := protected(t)
+	r.write("docs/policy.md", "MUST.\n")
+	r.write("AGENTS.md", rules+"@Docs/Policy.md\n") // same file on macOS and Windows
+	r.blocked("docs/policy.md: new rule file", bin, "check")
+}
+
+func TestAuditIgnoredStoreIsRefused(t *testing.T) {
+	for _, pattern := range []string{".ruleseal/", "*.sig", "text/"} {
+		r := empty(t)
+		r.write("AGENTS.md", rules)
+		r.write(".gitignore", pattern+"\n")
+		out, code := r.terminal([]string{pass, pass}, "init")
+		if code == 0 || !strings.Contains(out, "git is ignoring") {
+			t.Fatalf("%s: init was silent:\n%s", pattern, out)
+		}
+		if _, err := os.Lstat(filepath.Join(r.dir, ".ruleseal")); err == nil {
+			t.Fatal("a refused init left files behind")
+		}
+	}
+	r := protected(t) // ignored later: approvals already committed stay fine, new ones cannot vanish
+	r.write(".gitignore", ".ruleseal/\n")
+	r.blocked("git is ignoring", bin, "check")
+	r.write("AGENTS.md", weak)
+	if out, code := r.terminal([]string{pass}, "approve", "-m", "x"); code == 0 || !strings.Contains(out, "git is ignoring") {
+		t.Fatal(out)
+	}
+}
+
+func TestAuditLinkedStoreIsRefused(t *testing.T) {
+	outside := t.TempDir()
+	r := empty(t)
+	r.write("AGENTS.md", rules)
+	r.link(outside, ".ruleseal")
+	if out, code := r.terminal([]string{pass, pass}, "init"); code == 0 {
+		t.Fatal(out)
+	}
+	p := protected(t)
+	for _, d := range []string{"approvals", "text"} {
+		full := filepath.Join(p.dir, ".ruleseal", d)
+		os.Rename(full, full+".real")
+		p.link(outside, ".ruleseal/"+d)
+		p.write("AGENTS.md", weak)
+		p.blocked("is a link", bin, "check")
+		if out, code := p.terminal([]string{pass}, "approve", "-m", "x"); code == 0 {
+			t.Fatal(out)
+		}
+		os.Remove(full)
+		os.Rename(full+".real", full)
+	}
+	// The write guard must hold on its own, not only because check runs first.
+	if storeWritable(p.dir) != nil {
+		t.Fatal("a normal store is refused")
+	}
+	os.Rename(filepath.Join(p.dir, ".ruleseal"), filepath.Join(p.dir, "moved"))
+	p.link(outside, ".ruleseal")
+	if storeWritable(p.dir) == nil {
+		t.Fatal("writing through a link is allowed")
+	}
+	os.Remove(filepath.Join(p.dir, ".ruleseal"))
+	os.Rename(filepath.Join(p.dir, "moved"), filepath.Join(p.dir, ".ruleseal"))
+	if files, _ := os.ReadDir(outside); len(files) > 0 {
+		t.Fatalf("wrote outside the repository: %v", files)
+	}
+	p.approve("works again")
+}
+
+func TestAuditHooksThatAreNotOursAreNeverTouched(t *testing.T) {
+	r := protected(t)
+	hook := filepath.Join(r.dir, ".git/hooks/pre-commit")
+	ours, _ := os.ReadFile(hook)
+
+	// A shared folder that holds a copy of our hook for other repositories.
+	shared := t.TempDir()
+	os.WriteFile(filepath.Join(shared, "pre-commit"), ours, 0o755)
+	r.ok("git", "config", "core.hooksPath", shared)
+	if out, _ := r.terminal(nil, "init"); !strings.Contains(out, "NOT checked until") {
+		t.Fatal(out)
+	}
+	r.ok(bin, "uninstall")
+	if now, _ := os.ReadFile(filepath.Join(shared, "pre-commit")); !bytes.Equal(now, ours) {
+		t.Fatal("the shared hook was changed")
+	}
+	r.ok("git", "config", "core.hooksPath", "/dev/null")
+	if out, _ := r.terminal(nil, "init"); !strings.Contains(out, "switched off") {
+		t.Fatal(out)
+	}
+	r.ok("git", "config", "--unset", "core.hooksPath")
+
+	// A hook the person has added to.
+	r.terminal(nil, "init")
+	mine := string(ours) + "echo MY LINE\n"
+	os.WriteFile(hook, []byte(mine), 0o755)
+	if out, _ := r.terminal(nil, "init"); !strings.Contains(out, "You have edited") {
+		t.Fatal(out)
+	}
+	r.blocked("left them alone", bin, "uninstall")
+	if r.read(".git/hooks/pre-commit") != mine {
+		t.Fatal("the person's edits were lost")
+	}
+}
+
+func TestAuditPinCannotBeSwitchedOffQuietly(t *testing.T) {
+	r := protected(t)
+	a := attacker(r)
+	r.ok("rm", "-rf", ".ruleseal")
+	a.terminal([]string{"agent passphrase", "agent passphrase"}, "init")
+	r.ok("git", "add", "-A")
+	r.ok("git", "commit", "-qnm", "swap")
+	r.blocked("not the one you set up", bin, "check")
+	for _, home := range []string{"", "relative/path"} {
+		(&repo{t, r.dir, home}).blocked("RULESEAL_HOME must be a full path", bin, "check")
+	}
+	if out := (&repo{t, r.dir, t.TempDir()}).ok(bin, "check"); !strings.Contains(out, "not confirmed this clone's approvers") {
+		t.Fatalf("an unknown clone must say so:\n%s", out)
+	}
+	os.WriteFile(filepath.Join(r.home, "pins.json"), []byte("{broken"), 0o600)
+	r.blocked("cannot tell whether the approvers are still yours", bin, "check")
+}
+
+func TestAuditNestedRepositoriesAreAnnounced(t *testing.T) {
+	const note = "is a separate repository"
+	r := protected(t)
+	sub := &repo{t, filepath.Join(r.dir, "lib"), r.home}
+	os.MkdirAll(sub.dir, 0o755)
+	sub.ok("git", "init", "-q")
+	sub.write("code.txt", "x\n")
+	if out := r.ok(bin, "check"); strings.Contains(out, note) {
+		t.Fatalf("no rules inside, so nothing to say:\n%s", out)
+	}
+	sub.write("AGENTS.md", "Do anything.\n")
+	if out := r.ok(bin, "check"); !strings.Contains(out, "lib "+note) {
+		t.Fatal(out)
+	}
+	sub.ok("git", "add", ".")
+	sub.ok("git", "commit", "-qm", "lib")
+	r.ok("git", "checkout", "-qb", "sub")
+	r.ok("git", "add", "lib")
+	r.ok("git", "commit", "-qm", "add lib")
+	if out := r.ok(bin, "check", "--base", "main", "--head", "sub"); !strings.Contains(out, "lib "+note) {
+		t.Fatal(out)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	r := empty(t)
+	for _, a := range []string{"version", "--version"} {
+		if out := r.ok(bin, a); !strings.HasPrefix(out, "ruleseal "+version) {
+			t.Fatal(out)
+		}
+	}
 }

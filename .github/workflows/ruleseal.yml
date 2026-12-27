@@ -28,7 +28,10 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           NUMBER: ${{ github.event.pull_request.number }}
+          # Your key's fingerprint, from "ruleseal key". Set it once, in the
+          # repository's Actions variables, before the first setup is merged.
+          TRUST: ${{ vars.RULESEAL_APPROVER }}
         run: |
           git fetch --quiet origin "refs/heads/$BASE_REF:refs/ruleseal/base" "refs/pull/$NUMBER/head:refs/ruleseal/head"
           test "$(git rev-parse refs/ruleseal/head)" = "$HEAD_SHA" || { echo "The pull request changed while this ran. A newer run will check it."; exit 1; }
-          "$RUNNER_TEMP/ruleseal" check --base refs/ruleseal/base --head "$HEAD_SHA"
+          "$RUNNER_TEMP/ruleseal" check --base refs/ruleseal/base --head "$HEAD_SHA" ${TRUST:+--trust "$TRUST"}

@@ -16,7 +16,7 @@ It is one program. It needs no account and no server, makes no network calls, an
 
 ## Use it
 
-Not released yet. Build it with Go 1.26 or newer: `go build -o ruleseal .` and put it on your `PATH`.
+Not released yet. Build it with Go 1.26.12 or newer: `go build -o ruleseal .` and put it on your `PATH`.
 
 ```text
 ruleseal init       protect the rule files in this repository
@@ -31,9 +31,13 @@ ruleseal uninstall  remove the commit check and restore your own hooks
 
 On a pull request, run `ruleseal check --base <base branch> --head <branch>`. It fails if the merged result would contain rules nobody approved.
 
+The pull request that first adds ruleseal is blocked until you say whose key it should be. Otherwise anyone, or any agent, could set it up with their own key. Run `ruleseal key` to see your fingerprint and pass it with `--trust SHA256:...`. In GitHub Actions, save it as a repository variable called `RULESEAL_APPROVER`.
+
 ## What it protects
 
-`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and Cursor, Windsurf, Devin, Cline and Claude rule folders, in any subfolder. Files they pull in with `@path` or a symlink are protected too.
+`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and Cursor, Windsurf, Devin, Cline and Claude rule folders, in any subfolder. Files and folders inside the repository that they pull in with `@path` or a symlink are protected too.
+
+Two things it can see but not protect: rules that live **outside** the repository (such as `@~/my-rules.md` or `@../shared.md`), and rules inside **another repository** nested in yours, such as a submodule. `check`, `init` and `approve` tell you when they find one.
 
 ## How it works
 

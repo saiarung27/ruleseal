@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -129,8 +131,12 @@ func loadState(t *Tree) (*State, error) {
 	bad := func(f string, a ...any) { s.Problems = append(s.Problems, fmt.Sprintf(f, a...)) }
 
 	for _, p := range t.Paths() {
-		if strings.HasPrefix(p, storeDir+"/") {
+		if p == storeDir || strings.HasPrefix(p, storeDir+"/") {
 			s.Setup = true
+			if p == storeDir || t.files[p].symlink {
+				bad("%s is a link or a plain file; ruleseal only uses a real folder", p)
+				continue
+			}
 		}
 		if path.Dir(p) != approvalsDir || !strings.HasSuffix(p, ".json") {
 			continue
@@ -297,16 +303,16 @@ func (s *State) known() map[string]bool {
 	return k
 }
 
-func (s *State) findings(t *Tree) ([]Finding, error) {
-	paths, err := rulePaths(t, s.known())
+func (s *State) findings(t *Tree) ([]Finding, []string, error) {
+	paths, notes, err := rulePaths(t, s.known())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []Finding
 	for _, p := range paths {
 		now, err := t.Content(p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		heads := s.Heads[p]
 		match := 0
@@ -333,7 +339,28 @@ func (s *State) findings(t *Tree) ([]Finding, error) {
 		}
 		out = append(out, f)
 	}
-	return out, nil
+	return out, notes, nil
+}
+
+// storeWritable refuses to write approvals through a link, or into a folder git
+// ignores, where they would never reach a pull request.
+func storeWritable(root string) error {
+	for _, d := range []string{storeDir, approvalsDir, textDir} {
+		if fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(d))); err == nil && !fi.IsDir() {
+			return fmt.Errorf("%s is a link or a plain file, not a real folder; remove it first", d)
+		}
+	}
+	if p := ignoredStorePath(root); p != "" {
+		return fmt.Errorf("git is ignoring %s, so your approvals would never reach a pull request.\nFind the rule with: git check-ignore -v %s\nThen remove it from your ignore file and try again", p, p)
+	}
+	return nil
+}
+
+func ignoredStorePath(root string) string {
+	z := strings.Repeat("0", 16)
+	out, _ := git(root, "check-ignore", configPath, storeDir+"/.gitattributes", approvalsDir+"/"+z+".json", approvalsDir+"/"+z+".sig", textDir+"/"+strings.Repeat(z, 4))
+	p, _, _ := strings.Cut(out, "\n")
+	return strings.TrimSpace(p)
 }
 
 // compare checks a tree against an earlier trusted version of the same repo.

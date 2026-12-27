@@ -34,6 +34,14 @@ A hash shows that a file changed. It doesn't show who agreed to the change, beca
 
 Any of them. It checks the files, not the agent. The README lists the rule files it knows.
 
+### What about rules in my home folder, or in a submodule?
+
+ruleseal can't protect files outside your repository or inside another one. If your rules pull in such a file, it tells you, and you can copy the rules into the repository instead.
+
+### Why was my first pull request blocked?
+
+Someone has to say whose key counts. A signature only shows that some key approved the rules, so an agent could set up ruleseal with its own key. Compare the fingerprint in the message with the one from `ruleseal key`. If they match, run the check again with `--trust` and that fingerprint.
+
 ### Do I have to approve every typo?
 
 Yes, any change to a rule file needs approval. One passphrase approves all the changes shown, so you can review several at once.
@@ -48,7 +56,7 @@ Yes. An approval belongs to the text of the file, not to a commit.
 
 ### I already use Husky or another hook manager.
 
-ruleseal leaves your hooks alone and shows you the one line to add: `ruleseal check --staged`.
+ruleseal leaves your hooks alone and shows you the one line to add: `ruleseal check --staged`. Commits aren't checked until you add it. It also never replaces or deletes a hook that you have edited.
 
 ### Can I approve from my phone, or let a cloud agent do it?
 
@@ -114,4 +122,4 @@ Yes, AI helped write it. The tests are in the repo, so you can check for yoursel
 
 ### Is it ready for serious use?
 
-Not yet. It's an early version that has only been run on Linux, and nobody outside the project has reviewed its security.
+Not yet. It's an early version that has only been run on Linux. AI agents have audited it once and we acted on every problem they reported, but no independent person has reviewed its security.
