@@ -27,6 +27,8 @@ const usage = `ruleseal: agents can suggest changes to their rules, only you can
   ruleseal diff                 show what changed since you approved it
   ruleseal approve [-m reason]  read the change, then sign it with your passphrase
   ruleseal log                  every approval, with its reason and what it replaced
+  ruleseal key                  make your key, or show the line to send to an approver
+  ruleseal add-approver NAME KEY   let someone else approve too (or a backup for you)
   ruleseal uninstall            remove the git hooks and restore yours
 
   ruleseal check --staged                 check what is about to be committed
@@ -51,6 +53,19 @@ func run(args []string) error {
 	if len(args) == 0 {
 		fmt.Print(usage)
 		return nil
+	}
+	if args[0] == "key" && len(args) == 1 { // works anywhere, no repository needed
+		return cmdKey()
+	}
+	if args[0] == "add-approver" {
+		if len(args) < 3 {
+			return errors.New("usage: ruleseal add-approver NAME 'ssh-ed25519 AAAA...'\nThey get that line by running: ruleseal key")
+		}
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		return cmdAddApprover(root, args[1], strings.Join(args[2:], " "))
 	}
 	opts := map[string]string{}
 	allowed := map[string][]string{"check": {"--staged", "--base", "--head"}, "approve": {"-m"}}[args[0]]
@@ -310,6 +325,11 @@ func cmdApprove(root, reason string) error {
 	if err != nil {
 		return err
 	}
+	return signChanges(root, t, s, fs, reason, "")
+}
+
+// signChanges shows fs to the person and signs exactly that, or changes nothing.
+func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note string) error {
 	base, err := headState(root)
 	if err != nil {
 		return err
@@ -328,10 +348,10 @@ func cmdApprove(root, reason string) error {
 	}
 	key, err := loadPublicKey()
 	if err != nil {
-		return errors.New("you have no approval key on this computer")
+		return errors.New("you have no approval key on this computer; make one with: ruleseal key")
 	}
 	if !s.Config.allows(keyLine(key)) {
-		return errors.New("your key is not an approver in this repository")
+		return errors.New("your key is not an approver in this repository; send the line from \"ruleseal key\" to someone who is")
 	}
 	c, err := openConsole()
 	if err != nil {
@@ -344,6 +364,9 @@ func cmdApprove(root, reason string) error {
 		if err := showFinding(c.out, t, s, f, st); err != nil {
 			return err
 		}
+	}
+	if note != "" {
+		fmt.Fprintln(c.out, note)
 	}
 	if reason != "" {
 		fmt.Fprintf(c.out, "Reason: %s\n", visible(reason))
@@ -441,6 +464,9 @@ func cmdInit(root string) error {
 		if err := setPin(root, s.Genesis); err != nil {
 			return err
 		}
+		if key, err := loadPublicKey(); err != nil || !s.Config.allows(keyLine(key)) {
+			fmt.Fprintln(c.out, "You are not one of them. To approve changes here, run  ruleseal key  and send them the line it shows.")
+		}
 		return installHooks(root, c.out)
 	}
 	paths, err := rulePaths(t, nil)
@@ -462,18 +488,7 @@ func cmdInit(root string) error {
 
 	var pass []byte
 	if _, err := loadPublicKey(); err != nil {
-		fmt.Fprintf(c.out, "Choose a passphrase (at least %d characters). Only you should know it.\nNever type it into a chat with an agent.\n", minPassphrase)
-		if pass, err = c.secret("New passphrase: "); err != nil {
-			return err
-		}
-		again, err := c.secret("Same again: ")
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(pass, again) {
-			return errors.New("the two passphrases are different")
-		}
-		if _, err := createKey(pass); err != nil {
+		if pass, err = newKey(c); err != nil {
 			return err
 		}
 	} else if pass, err = c.secret("Your ruleseal passphrase: "); err != nil {
@@ -512,6 +527,90 @@ func cmdInit(root string) error {
 		return err
 	}
 	fmt.Fprintf(c.out, "Protected. Now commit it:\n  git add %s\n", quoteList(fs))
+	fmt.Fprintln(c.out, "\nYou are the only approver. If you lose your passphrase, you will have to start over.\nA backup approver avoids that:  ruleseal add-approver NAME KEY")
+	return nil
+}
+
+// newKey asks for a passphrase twice and creates the person's key.
+func newKey(c *console) ([]byte, error) {
+	if err := keyFree(); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(c.out, "Choose a passphrase (at least %d characters). Only you should know it.\n"+
+		"Nobody can recover it, so save it in a password manager.\n"+
+		"Never type it into a chat with an agent.\n", minPassphrase)
+	pass, err := c.secret("New passphrase: ")
+	if err != nil {
+		return nil, err
+	}
+	again, err := c.secret("Same again: ")
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(pass, again) {
+		return nil, errors.New("the two passphrases are different")
+	}
+	_, err = createKey(pass)
+	return pass, err
+}
+
+func cmdKey() error {
+	p, err := keyPath()
+	if err != nil {
+		return err
+	}
+	key, err := loadPublicKey()
+	if err != nil {
+		if err := keyFree(); err != nil {
+			return err
+		}
+		c, err := openConsole()
+		if err != nil {
+			return err
+		}
+		if _, err := newKey(c); err != nil {
+			return err
+		}
+		if key, err = loadPublicKey(); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("Send this line to an approver. It is safe to share.\n\n%s\n\nFingerprint, to compare with them: %s\nYour key file: %s (never share this one)\n",
+		keyLine(key), ssh.FingerprintSHA256(key), p)
+	return nil
+}
+
+func cmdAddApprover(root, name, line string) error {
+	name = strings.TrimSpace(name)
+	key, err := parseKeyLine(line)
+	if name == "" || err != nil {
+		return errors.New("that is not a key line; it should look like: ssh-ed25519 AAAA...")
+	}
+	t, s, fs, err := diskFindings(root)
+	if err != nil {
+		return err
+	}
+	for _, f := range fs {
+		if f.Path == configPath {
+			return errors.New("the approver list already has a change waiting; run ruleseal diff first")
+		}
+	}
+	if s.Config.allows(keyLine(key)) {
+		return errors.New("that key is already an approver")
+	}
+	cfg := s.Config
+	cfg.Approvers = append(append([]Approver{}, cfg.Approvers...), Approver{Name: name, Key: keyLine(key)})
+	raw := encodeJSON(cfg)
+	f := Finding{Path: configPath, Why: "adds an approver", Now: Content{Kind: kindFile, Text: raw}, Old: s.Heads[configPath]}
+	note := fmt.Sprintf("%s will be able to approve rule changes on their own.\nBefore you approve, check this fingerprint with them, in person or by phone:\n  %s\n",
+		visible(name), ssh.FingerprintSHA256(key))
+	if err := signChanges(root, t, s, []Finding{f}, "Add approver "+name, note); err != nil {
+		return err // nothing was written
+	}
+	if err := writeAtomic(filepath.Join(root, filepath.FromSlash(configPath)), raw, 0o644); err != nil {
+		return err
+	}
+	fmt.Println("They can approve changes in pull requests once this is merged.")
 	return nil
 }
 

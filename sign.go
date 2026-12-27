@@ -130,7 +130,23 @@ func loadPublicKey() (ssh.PublicKey, error) {
 	return parseKeyLine(string(b))
 }
 
+// keyFree reports an error if a key already exists. A lost key cannot be
+// recovered, so nothing in this program may ever replace one.
+func keyFree() error {
+	p, err := keyPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return fmt.Errorf("there is already a key at %s, but %s.pub is missing or damaged; restore it with: ssh-keygen -y -f %q > %q", p, p, p, p+".pub")
+	}
+	return nil
+}
+
 func createKey(passphrase []byte) (ssh.PublicKey, error) {
+	if err := keyFree(); err != nil {
+		return nil, err
+	}
 	if len(passphrase) < minPassphrase {
 		return nil, fmt.Errorf("use at least %d characters", minPassphrase)
 	}

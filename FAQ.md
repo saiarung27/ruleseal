@@ -56,12 +56,9 @@ No. Approving needs a terminal on a computer that has your key. A cloud agent ca
 
 ### How do I add a teammate?
 
-There's no single command for this yet.
-
-1. Your teammate makes a key with a passphrase: `ssh-keygen -t ed25519 -f <key folder>/approver_key`. The key folders are listed below, and the folder must already exist.
-2. They send you the `approver_key.pub` file. It's safe to share. The other file is not.
-3. You add their name and that line to `.ruleseal/config.json`, then run `ruleseal approve`.
-4. Merge that change before they approve anything in a pull request.
+1. They run `ruleseal key` and send you the line it shows. That line is safe to share.
+2. You run `ruleseal add-approver Maya 'ssh-ed25519 AAAA...'`, compare the fingerprint with them in person or by phone, and enter your passphrase.
+3. Commit and merge that change. After that, they can approve changes too.
 
 Any one approver can approve a change. There's no "two people must agree" setting.
 
@@ -87,7 +84,9 @@ An agent running as you can read the file, but the file is locked with your pass
 
 ### What if I forget my passphrase?
 
-Nobody can recover it. If another approver exists, they can swap in your new key. If you're the only one, you have to start again: delete `.ruleseal` and your old key, then run `ruleseal init`. The checks will block that commit on purpose, because it looks exactly like an attack. You have to override them yourself.
+Nobody can recover it, so save it in a password manager and add a backup approver early. The backup can be someone you trust, or a second key of your own on another computer.
+
+With a backup, move your old `approver_key` files away, run `ruleseal key` to make a new one, and have the backup add it. Without one, you have to start again: delete `.ruleseal`, move your old key files away, then run `ruleseal init`. The checks will block that commit on purpose, because it looks exactly like an attack. You have to override them yourself.
 
 ### An agent asked for my passphrase. Should I give it?
 
@@ -108,6 +107,10 @@ Yes. They use OpenSSH's own format, so `ssh-keygen -Y verify` can check them. Ou
 ### Does it use AI?
 
 The tool doesn't. It compares text and checks signatures, so it gives the same answer every time. It doesn't judge whether a rule change is a good idea. That part is yours.
+
+### Was this built with AI?
+
+Yes, AI helped write it. The tests are in the repo, so you can check for yourself. They run the real program against real git and try to get around it.
 
 ### Is it ready for serious use?
 

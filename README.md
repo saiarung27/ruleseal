@@ -24,6 +24,8 @@ ruleseal check      is every rule file the version you approved?
 ruleseal diff       show what changed
 ruleseal approve    read the change, then sign it with your passphrase
 ruleseal log        every approval, its reason, and what it replaced
+ruleseal key        make your key, or show the line to share
+ruleseal add-approver NAME KEY   let someone else approve too
 ruleseal uninstall  remove the commit check and restore your own hooks
 ```
 

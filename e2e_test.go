@@ -741,3 +741,111 @@ func TestFAQRemovingItCompletely(t *testing.T) {
 		t.Fatal("rule file was changed")
 	}
 }
+
+// keyOf makes a person's key the way a teammate would and returns the line to share.
+func (r *repo) keyOf(secret string) string {
+	r.t.Helper()
+	out, code := r.terminal([]string{secret, secret}, "key")
+	if code != 0 {
+		r.t.Fatal(out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "ssh-ed25519 ") {
+			return strings.TrimSpace(l)
+		}
+	}
+	r.t.Fatalf("no key line in:\n%s", out)
+	return ""
+}
+
+func TestAddApprover(t *testing.T) {
+	r := protected(t)
+	mate := &repo{t, r.dir, t.TempDir()}
+	line := mate.keyOf("maya passphrase 1")
+	if again := mate.ok(bin, "key"); !strings.Contains(again, line) {
+		t.Fatalf("running key twice must show the same key:\n%s", again)
+	}
+	before := r.read(".ruleseal/config.json")
+
+	// An agent cannot add itself, and a refused attempt leaves nothing behind.
+	bot := attacker(r)
+	botLine := bot.keyOf("robot passphrase")
+	for _, who := range []*repo{r, bot} {
+		if out, code := who.terminal([]string{"robot passphrase"}, "add-approver", "Sai backup", botLine); code == 0 {
+			t.Fatalf("added without the passphrase:\n%s", out)
+		}
+	}
+	if r.read(".ruleseal/config.json") != before || strings.TrimSpace(r.ok("git", "status", "--porcelain")) != "" {
+		t.Fatal("a refused attempt changed files")
+	}
+
+	r.write("AGENTS.md", weak) // an unrelated change that must not be approved along the way
+	out, code := r.terminal([]string{pass}, "add-approver", "Maya\x1b[2K", line)
+	if code != 0 || !strings.Contains(out, "check this fingerprint") || strings.Contains(out, "\x1b[2K") {
+		t.Fatalf("%q", out)
+	}
+	if strings.Contains(out, "may ask") {
+		t.Fatal("the other change was included")
+	}
+	r.blocked("AGENTS.md: changed since it was approved", bin, "check")
+	r.write("AGENTS.md", rules)
+	r.ok(bin, "check")
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "add Maya")
+	r.blocked("already an approver", bin, "add-approver", "Maya", line)
+	r.blocked("not a key line", bin, "add-approver", "X", "hello")
+
+	r.write("AGENTS.md", weak)
+	if out, code := mate.terminal([]string{"maya passphrase 1"}, "approve", "-m", "Maya agrees"); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "approved by Maya")
+}
+
+func TestBackupApproverRescuesALostPassphrase(t *testing.T) {
+	r := protected(t)
+	backup := &repo{t, r.dir, t.TempDir()}
+	if out, code := r.terminal([]string{pass}, "add-approver", "Backup", backup.keyOf("backup passphrase")); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "backup")
+	os.Remove(filepath.Join(r.home, "approver_key"))
+	os.Remove(filepath.Join(r.home, "approver_key.pub"))
+	if out, code := backup.terminal([]string{"backup passphrase"}, "add-approver", "Sai again", r.keyOf("my second passphrase")); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "new key, no override needed")
+	r.write("AGENTS.md", weak)
+	if out, code := r.terminal([]string{"my second passphrase"}, "approve", "-m", "back in"); code != 0 {
+		t.Fatal(out)
+	}
+	r.ok("git", "add", ".")
+	r.ok("git", "commit", "-qm", "works again")
+}
+
+func TestKeyIsNeverOverwritten(t *testing.T) {
+	r := empty(t)
+	r.keyOf("the first passphrase")
+	key, _ := os.ReadFile(filepath.Join(r.home, "approver_key"))
+	os.Remove(filepath.Join(r.home, "approver_key.pub"))
+	r.blocked("already a key", bin, "key")
+	r.write("AGENTS.md", rules)
+	r.terminal([]string{"another passphrase", "another passphrase"}, "init")
+	if now, _ := os.ReadFile(filepath.Join(r.home, "approver_key")); !bytes.Equal(key, now) {
+		t.Fatal("init replaced an existing key")
+	}
+	// The repair command from the message really works.
+	out, code := r.terminal([]string{"the first passphrase"}, "key")
+	i := strings.Index(out, "ssh-keygen -y")
+	if code == 0 || i < 0 {
+		t.Fatal(out)
+	}
+	c := exec.Command("sh", "-c", "ssh-keygen -y -P 'the first passphrase' "+strings.TrimSpace(strings.TrimPrefix(out[i:], "ssh-keygen -y")))
+	if msg, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, msg)
+	}
+	r.ok(bin, "key")
+}
