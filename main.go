@@ -249,7 +249,7 @@ func cmdCheck(root string, opts map[string]string) error {
 		}
 	}
 	if len(problems) == 0 && len(fs) == 0 {
-		fmt.Printf("OK: every rule file is the version a person approved (%d files).\n", len(s.known())-1)
+		fmt.Printf("OK: every rule file is the version a person approved (%s).\n", count(len(s.known())-1, "file"))
 		if opts["--base"] != "" && !base.Setup {
 			fmt.Printf("First-time setup. Check that this approver is really you:\n")
 			for _, a := range s.Config.Approvers {
