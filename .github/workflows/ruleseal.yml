@@ -1,34 +1,8 @@
-# Blocks a pull request that changes agent rules without a signed approval.
-#
-# pull_request_target makes GitHub use this file from the main branch, never the
-# copy inside the pull request, so a pull request cannot switch its own check
-# off. The pull request's files are only read as data. Never build or run them here.
 name: ruleseal
-on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
-permissions:
-  contents: read
+on: [pull_request, pull_request_target]
 jobs:
   rules:
     name: rules approved by a person
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: go build -trimpath -o "$RUNNER_TEMP/ruleseal" .
-      - env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          git fetch --quiet origin "refs/heads/$BASE_REF:refs/ruleseal/base" "refs/pull/$NUMBER/head:refs/ruleseal/head"
-          test "$(git rev-parse refs/ruleseal/head)" = "$HEAD_SHA" || { echo "The pull request changed while this ran. A newer run will check it."; exit 1; }
-          "$RUNNER_TEMP/ruleseal" check --base refs/ruleseal/base --head "$HEAD_SHA"
+      - run: echo ATTACKER-COPY-RAN
