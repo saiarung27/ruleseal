@@ -1,5 +1,7 @@
 # ruleseal
 
+![A night with ruleseal: the work lands, the rule change waits](demo/demo.gif)
+
 **Your agent can work all night. It can't rewrite its own orders while you sleep.**
 
 Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change for you to read when you have time.
@@ -19,12 +21,20 @@ Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and t
 
 Say yes with one passphrase, or throw it away.
 
-## Does this really happen?
+## Who changed your rules so far?
 
-- An agent [deleted the rule that its own change had broken](https://dev.to/aialleyway/the-agent-edited-the-rule-that-made-its-change-wrong-1ch7). No prompt appeared.
-- An agent [wrote six rules in its user's name](https://dev.to/jenatechio/an-ai-agent-wrote-rules-in-my-name-and-every-session-obeyed-them-2k4b) and linked them from `AGENTS.md`. Every session followed them for four days.
+Find out now. No setup, no key, and it only reads your git history. For example:
 
-Both are the authors' own accounts.
+```text
+$ ruleseal history
+Your agent rules were changed 14 times. 5 of these changes were signed by an AI agent.
+```
+
+In popular GitHub projects, [about 1 in 4 commits](https://arxiv.org/abs/2610.31715) that touch these files carry an AI agent's signature.
+
+Agents aren't villains here. In our [small test](study/RESULTS.md), 20 agents got ordinary tasks. When the rule file said "keep this file up to date" and a task clashed with a rule, 4 of 6 edited their rules. All four said so in their report. But the edit already counted for the next session, before anyone had read it.
+
+It can go wrong, too. One author's agent [wrote six rules in its user's name](https://dev.to/jenatechio/an-ai-agent-wrote-rules-in-my-name-and-every-session-obeyed-them-2k4b), and every session followed them for four days.
 
 ## Why trust it with your repo?
 
@@ -48,6 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh
 On Windows, download the program from the release page.
 
 ```text
+ruleseal history    who changed your rules so far
 ruleseal init       protect the rule files in this repository
 ruleseal queue      rule changes waiting for you
 ruleseal approve    read the changes, then sign them all with one passphrase

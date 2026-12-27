@@ -22,6 +22,8 @@ var version = "0.1.0-dev" // set by release.sh
 
 const usage = `ruleseal: agents can suggest changes to their rules, only you can approve them.
 
+  ruleseal history              who changed your rules so far (no setup needed)
+
   ruleseal init                 protect the rule files in this repository
   ruleseal check                is every rule file the version you approved?
   ruleseal diff                 show what changed since you approved it
@@ -74,6 +76,16 @@ func run(args []string) error {
 			return err
 		}
 		return cmdAddApprover(root, args[1], strings.Join(args[2:], " "))
+	}
+	if args[0] == "history" {
+		if len(args) > 2 || len(args) == 2 && args[1] != "--all" {
+			return errors.New("usage: ruleseal history [--all]")
+		}
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		return cmdHistory(os.Stdout, root, len(args) == 2)
 	}
 	if args[0] == "queue" {
 		if len(args) != 1 && (len(args) != 3 || args[1] != "take" && args[1] != "drop") {

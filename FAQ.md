@@ -32,6 +32,10 @@ If you use one agent, that may be enough, and it's free. Those settings belong t
 
 A hash shows that a file changed. It doesn't show who agreed to the change, because whoever edits the file can usually update the hash too. A signature needs your key and passphrase.
 
+### Do agents really change their own rules?
+
+Yes, mostly when they think it helps. In popular GitHub projects, [about 1 in 4 commits](https://arxiv.org/abs/2610.31715) that touch these files carry an agent's signature, though nobody knows how many of those were asked for. In [our own test of 20 agents](study/RESULTS.md), none did it when the rule file didn't invite it, and nobody hid it. ruleseal isn't there because agents are sneaky. It's there so that you read a rule before it counts.
+
 ## Using it
 
 ### My agent works through the night. Will this stop it?
