@@ -1,10 +1,10 @@
-# rulelock (working name)
+# ruleseal
 
-**Agents can suggest changes to their rules. Only you can approve them.**
+**Hands off my rules.** Agents can suggest changes to their rules. Only you can approve them.
 
 Coding agents follow `CLAUDE.md` and `AGENTS.md`. They can also edit those files. One small edit, from "MUST ask" to "may ask", and the rule is gone.
 
-rulelock signs the rules you approved. If a rule file changes, the commit is blocked until you read the change and approve it with your passphrase.
+ruleseal seals the rules you approved with your signature. If a rule file changes, the commit is blocked until you read the change and approve it with your passphrase.
 
 ```text
 $ git commit -am 'tidy up docs'
@@ -16,18 +16,18 @@ It is one program. It needs no account and no server, makes no network calls, an
 
 ## Use it
 
-Not released yet. Build it with Go 1.26 or newer: `go build -o rulelock .` and put it on your `PATH`.
+Not released yet. Build it with Go 1.26 or newer: `go build -o ruleseal .` and put it on your `PATH`.
 
 ```text
-rulelock init       protect the rule files in this repository
-rulelock check      is every rule file the version you approved?
-rulelock diff       show what changed
-rulelock approve    read the change, then sign it with your passphrase
-rulelock log        every approval, its reason, and what it replaced
-rulelock uninstall  remove the commit check and restore your own hooks
+ruleseal init       protect the rule files in this repository
+ruleseal check      is every rule file the version you approved?
+ruleseal diff       show what changed
+ruleseal approve    read the change, then sign it with your passphrase
+ruleseal log        every approval, its reason, and what it replaced
+ruleseal uninstall  remove the commit check and restore your own hooks
 ```
 
-On a pull request, run `rulelock check --base <base branch> --head <branch>`. It fails if the merged result would contain rules nobody approved.
+On a pull request, run `ruleseal check --base <base branch> --head <branch>`. It fails if the merged result would contain rules nobody approved.
 
 ## What it protects
 
@@ -35,10 +35,10 @@ On a pull request, run `rulelock check --base <base branch> --head <branch>`. It
 
 ## How it works
 
-`.rulelock/` holds one small file per approval, its signature, and the approved text. You can read them all. Signatures use OpenSSH's format, so `ssh-keygen -Y verify` can check them without this program. Your key stays outside the repository and always needs its passphrase.
+`.ruleseal/` holds one small file per approval, its signature, and the approved text. You can read them all. Signatures use OpenSSH's format, so `ssh-keygen -Y verify` can check them without this program. Your key stays outside the repository and always needs its passphrase.
 
 Read [LIMITS.md](LIMITS.md) before you rely on it.
 
 ## Test it
 
-`go test ./...` runs the built program against real git and a real terminal. `python3 demo/demo.py ./rulelock` runs the demo.
+`go test ./...` runs the built program against real git and a real terminal. `python3 demo/demo.py ./ruleseal` runs the demo.

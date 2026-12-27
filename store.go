@@ -16,14 +16,14 @@ import (
 
 // Everything lives in the repository as readable files:
 //
-//	.rulelock/config.json          who may approve
-//	.rulelock/approvals/<id>.json  one approval (path, hash, reason, what it replaced)
-//	.rulelock/approvals/<id>.sig   its signature
-//	.rulelock/text/<hash>          the approved text
+//	.ruleseal/config.json          who may approve
+//	.ruleseal/approvals/<id>.json  one approval (path, hash, reason, what it replaced)
+//	.ruleseal/approvals/<id>.sig   its signature
+//	.ruleseal/text/<hash>          the approved text
 //
 // One file per approval, never edited, so branches merge without conflicts.
 const (
-	storeDir     = ".rulelock"
+	storeDir     = ".ruleseal"
 	configPath   = storeDir + "/config.json"
 	approvalsDir = storeDir + "/approvals"
 	textDir      = storeDir + "/text"

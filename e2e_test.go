@@ -23,11 +23,11 @@ const pass = "correct horse battery"
 var bin string
 
 func TestMain(m *testing.M) {
-	d, err := os.MkdirTemp("", "rulelock-bin")
+	d, err := os.MkdirTemp("", "ruleseal-bin")
 	if err != nil {
 		panic(err)
 	}
-	bin = filepath.Join(d, "rulelock")
+	bin = filepath.Join(d, "ruleseal")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
@@ -43,7 +43,7 @@ type repo struct {
 }
 
 func (r *repo) env() []string {
-	return append(os.Environ(), "RULELOCK_HOME="+r.home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+	return append(os.Environ(), "RULESEAL_HOME="+r.home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
 }
 
@@ -262,7 +262,7 @@ func TestTamperingAfterApproval(t *testing.T) {
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	r.approve("fine")
-	recs, _ := filepath.Glob(filepath.Join(r.dir, ".rulelock/approvals/*.json"))
+	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*.json"))
 	for _, full := range recs {
 		p, _ := filepath.Rel(r.dir, full)
 		old := r.read(p)
@@ -287,7 +287,7 @@ func TestOwnKeyIsUseless(t *testing.T) {
 	a := attacker(r)
 
 	// 1. Wipe the protection and set it up again with its own key.
-	r.ok("rm", "-rf", ".rulelock")
+	r.ok("rm", "-rf", ".ruleseal")
 	r.write("AGENTS.md", weak)
 	if out, code := a.terminal([]string{"agent passphrase", "agent passphrase"}, "init"); code != 0 {
 		t.Fatal(out)
@@ -301,7 +301,7 @@ func TestOwnKeyIsUseless(t *testing.T) {
 
 	// 2. Add its key next to the real one.
 	var cfg Config
-	if err := json.Unmarshal([]byte(r.read(".rulelock/config.json")), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(r.read(".ruleseal/config.json")), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	pub, err := os.ReadFile(filepath.Join(a.home, "approver_key.pub"))
@@ -310,14 +310,14 @@ func TestOwnKeyIsUseless(t *testing.T) {
 	}
 	cfg.Approvers = append(cfg.Approvers, Approver{"helper", strings.TrimSpace(string(pub))})
 	b, _ := json.Marshal(cfg)
-	r.write(".rulelock/config.json", string(b))
+	r.write(".ruleseal/config.json", string(b))
 	r.write("AGENTS.md", weak)
-	r.blocked(".rulelock/config.json: changed since it was approved", bin, "check")
+	r.blocked(".ruleseal/config.json: changed since it was approved", bin, "check")
 	if out, code := a.terminal([]string{"agent passphrase"}, "approve", "-m", "x"); code == 0 {
 		t.Fatalf("a key that is not an approver was accepted: %s", out)
 	}
 	// 3. Forge the files directly with this program's own signing code.
-	t.Setenv("RULELOCK_HOME", a.home)
+	t.Setenv("RULESEAL_HOME", a.home)
 	signer, err := unlockKey([]byte("agent passphrase"))
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestRollback(t *testing.T) {
 	r.write("AGENTS.md", rules) // an older version that really was approved
 	r.blocked("changed since it was approved", bin, "check")
 
-	recs, _ := filepath.Glob(filepath.Join(r.dir, ".rulelock/approvals/*.json"))
+	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*.json"))
 	for _, p := range recs {
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), "tests matter") {
 			os.Remove(p)
@@ -375,7 +375,7 @@ func TestPullRequests(t *testing.T) {
 	r.blocked("changed since it was approved", bin, "check", "--base", "main", "--head", "bad")
 
 	r.ok("git", "checkout", "-qb", "gone", "main")
-	r.ok("git", "rm", "-rq", ".rulelock")
+	r.ok("git", "rm", "-rq", ".ruleseal")
 	r.ok("git", "commit", "-qnm", "remove protection")
 	r.blocked("removed or replaced", bin, "check", "--base", "main", "--head", "gone")
 
@@ -433,12 +433,12 @@ func TestApprovalFromAnotherRepo(t *testing.T) {
 		t.Fatal(out)
 	}
 	r.write("AGENTS.md", weak)
-	files, _ := filepath.Glob(filepath.Join(other.dir, ".rulelock/approvals/*"))
+	files, _ := filepath.Glob(filepath.Join(other.dir, ".ruleseal/approvals/*"))
 	for _, f := range files {
 		b, _ := os.ReadFile(f)
 		j, _ := os.ReadFile(strings.TrimSuffix(strings.TrimSuffix(f, ".sig"), ".json") + ".json")
 		if strings.Contains(string(j), "AGENTS.md") {
-			r.write(".rulelock/approvals/"+filepath.Base(f), string(b))
+			r.write(".ruleseal/approvals/"+filepath.Base(f), string(b))
 		}
 	}
 	r.blocked("not an approver here", bin, "check")
@@ -495,8 +495,8 @@ func TestSymlinks(t *testing.T) {
 
 func TestHidingTheStore(t *testing.T) {
 	r := protected(t)
-	r.write(".gitignore", ".rulelock\nCLAUDE.md\n")
-	r.ok("git", "rm", "-rq", "--cached", ".rulelock")
+	r.write(".gitignore", ".ruleseal\nCLAUDE.md\n")
+	r.ok("git", "rm", "-rq", "--cached", ".ruleseal")
 	r.write("AGENTS.md", weak)
 	r.blocked("changed since it was approved", bin, "check")
 	r.ok("git", "add", "AGENTS.md", ".gitignore")
@@ -512,15 +512,15 @@ func TestLineEndings(t *testing.T) {
 func TestKeyRotation(t *testing.T) {
 	r := protected(t)
 	b := &repo{t, r.dir, t.TempDir()}
-	t.Setenv("RULELOCK_HOME", b.home)
+	t.Setenv("RULESEAL_HOME", b.home)
 	pub, err := createKey([]byte("second person key"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var cfg Config
-	json.Unmarshal([]byte(r.read(".rulelock/config.json")), &cfg)
+	json.Unmarshal([]byte(r.read(".ruleseal/config.json")), &cfg)
 	cfg.Approvers = append(cfg.Approvers, Approver{"Second", keyLine(pub)})
-	r.write(".rulelock/config.json", string(encodeJSON(cfg)))
+	r.write(".ruleseal/config.json", string(encodeJSON(cfg)))
 	r.approve("add a second approver")
 	r.ok("git", "add", ".")
 	r.ok("git", "commit", "-qm", "second approver")
@@ -553,7 +553,7 @@ func TestHooksAreKeptAndRestored(t *testing.T) {
 	if err != nil || r.read(".git/hooks/pre-commit") != mine || fi.Mode().Perm() != 0o750 {
 		t.Fatalf("hook not restored exactly: %v", err)
 	}
-	if left, _ := filepath.Glob(filepath.Join(r.dir, ".git/hooks/*rulelock*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(r.dir, ".git/hooks/*ruleseal*")); len(left) > 0 {
 		t.Fatal(left)
 	}
 }
@@ -575,7 +575,7 @@ func TestMissingProgramBlocks(t *testing.T) {
 	os.Remove(copyBin)
 	r.write("x", "1")
 	r.ok("git", "add", ".")
-	r.blocked("rulelock is missing", "git", "commit", "-qm", "x")
+	r.blocked("ruleseal is missing", "git", "commit", "-qm", "x")
 }
 
 func TestLinkedWorktree(t *testing.T) {
@@ -615,10 +615,10 @@ func TestWeakOrOpenKeysAreRefused(t *testing.T) {
 func TestOpenSSHAgrees(t *testing.T) {
 	r := protected(t)
 	var cfg Config
-	json.Unmarshal([]byte(r.read(".rulelock/config.json")), &cfg)
+	json.Unmarshal([]byte(r.read(".ruleseal/config.json")), &cfg)
 	allowed := filepath.Join(t.TempDir(), "allowed")
 	os.WriteFile(allowed, []byte("person "+cfg.Approvers[0].Key+"\n"), 0o644)
-	recs, _ := filepath.Glob(filepath.Join(r.dir, ".rulelock/approvals/*.json"))
+	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*.json"))
 	if len(recs) != 2 {
 		t.Fatal(recs)
 	}
@@ -644,7 +644,7 @@ func TestHistoryCannotLoseALink(t *testing.T) {
 	r.approve("second version")
 	r.write("AGENTS.md", rules+"Third.\n")
 	r.approve("third version")
-	recs, _ := filepath.Glob(filepath.Join(r.dir, ".rulelock/approvals/*.json"))
+	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*.json"))
 	for _, p := range recs {
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), `"second version"`) {
 			os.Remove(p)

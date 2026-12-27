@@ -194,7 +194,7 @@ func commitTree(root, rev string) (*Tree, error) {
 }
 
 // mergedTree is what the base branch would contain after merging head. Using
-// it, and not head alone, means a branch cut before rulelock was set up cannot
+// it, and not head alone, means a branch cut before ruleseal was set up cannot
 // be used to bring in an old, unprotected version of the rules.
 func mergedTree(root, base, head string) (*Tree, error) {
 	for _, r := range []string{base, head} {

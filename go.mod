@@ -1,4 +1,4 @@
-module rulelock
+module ruleseal
 
 go 1.26.0
 

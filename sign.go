@@ -19,7 +19,7 @@ import (
 // Approvals use OpenSSH's own signature format (SSHSIG), so anyone can check
 // them with ssh-keygen and does not have to trust this program.
 const (
-	sigNamespace  = "rulelock-approval"
+	sigNamespace  = "ruleseal-approval"
 	sigMagic      = "SSHSIG"
 	minPassphrase = 12
 )
@@ -106,11 +106,11 @@ func parseKeyLine(s string) (ssh.PublicKey, error) {
 // ---- the approver's own key, outside any repository ----
 
 func userDir() (string, error) {
-	if d := os.Getenv("RULELOCK_HOME"); d != "" {
+	if d := os.Getenv("RULESEAL_HOME"); d != "" {
 		return d, nil
 	}
 	d, err := os.UserConfigDir()
-	return filepath.Join(d, "rulelock"), err
+	return filepath.Join(d, "ruleseal"), err
 }
 
 func keyPath() (string, error) {
@@ -142,7 +142,7 @@ func createKey(passphrase []byte) (ssh.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "rulelock", passphrase)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "ruleseal", passphrase)
 	if err != nil {
 		return nil, err
 	}

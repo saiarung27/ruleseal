@@ -1,4 +1,4 @@
-// rulelock: agents can suggest changes to their rules, only you can approve them.
+// ruleseal: agents can suggest changes to their rules, only you can approve them.
 package main
 
 import (
@@ -20,17 +20,17 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = `rulelock: agents can suggest changes to their rules, only you can approve them.
+const usage = `ruleseal: agents can suggest changes to their rules, only you can approve them.
 
-  rulelock init                 protect the rule files in this repository
-  rulelock check                is every rule file the version you approved?
-  rulelock diff                 show what changed since you approved it
-  rulelock approve [-m reason]  read the change, then sign it with your passphrase
-  rulelock log                  every approval, with its reason and what it replaced
-  rulelock uninstall            remove the git hooks and restore yours
+  ruleseal init                 protect the rule files in this repository
+  ruleseal check                is every rule file the version you approved?
+  ruleseal diff                 show what changed since you approved it
+  ruleseal approve [-m reason]  read the change, then sign it with your passphrase
+  ruleseal log                  every approval, with its reason and what it replaced
+  ruleseal uninstall            remove the git hooks and restore yours
 
-  rulelock check --staged                 check what is about to be committed
-  rulelock check --base main [--head X]   check a pull request against its base
+  ruleseal check --staged                 check what is about to be committed
+  ruleseal check --base main [--head X]   check a pull request against its base
 `
 
 var errNotApproved = errors.New("not approved")
@@ -42,7 +42,7 @@ func main() {
 	case errors.Is(err, errNotApproved):
 		os.Exit(1)
 	default:
-		fmt.Fprintln(os.Stderr, "rulelock: "+err.Error())
+		fmt.Fprintln(os.Stderr, "ruleseal: "+err.Error())
 		os.Exit(2)
 	}
 }
@@ -236,7 +236,7 @@ func cmdCheck(root string, opts map[string]string) error {
 		pin = pinProblem(root, s)
 	}
 	if !s.Setup && !base.Setup && pin == "" {
-		return errors.New("not set up in this repository; run: rulelock init")
+		return errors.New("not set up in this repository; run: ruleseal init")
 	}
 	if pin != "" {
 		problems = append(problems, pin)
@@ -266,7 +266,7 @@ func cmdCheck(root string, opts map[string]string) error {
 	for _, f := range fs {
 		fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
 	}
-	fmt.Print("\nPerson: run  rulelock diff  and then  rulelock approve\n" +
+	fmt.Print("\nPerson: run  ruleseal diff  and then  ruleseal approve\n" +
 		"Agent:  you cannot approve this. Leave the rule files as they were, or ask the person to review your suggestion.\n")
 	return errNotApproved
 }
@@ -281,7 +281,7 @@ func diskFindings(root string) (*Tree, *State, []Finding, error) {
 		return nil, nil, nil, err
 	}
 	if !s.Setup {
-		return nil, nil, nil, errors.New("not set up in this repository; run: rulelock init")
+		return nil, nil, nil, errors.New("not set up in this repository; run: ruleseal init")
 	}
 	fs, err := s.findings(t)
 	return t, s, fs, err
@@ -476,7 +476,7 @@ func cmdInit(root string) error {
 		if _, err := createKey(pass); err != nil {
 			return err
 		}
-	} else if pass, err = c.secret("Your rulelock passphrase: "); err != nil {
+	} else if pass, err = c.secret("Your ruleseal passphrase: "); err != nil {
 		return err
 	}
 	signer, err := unlockKey(pass)
@@ -564,7 +564,7 @@ func cmdLog(root string) error {
 
 // ---- git hooks ----
 
-const hookMark = "# rulelock hook"
+const hookMark = "# ruleseal hook"
 
 var hookNames = []string{"pre-commit", "pre-merge-commit"}
 
@@ -577,7 +577,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 func installHooks(root string, w io.Writer) error {
 	if s, _ := git(root, "config", "core.hooksPath"); strings.TrimSpace(s) != "" {
-		fmt.Fprintf(w, "Your git hooks are managed by another tool (%s), so I left them alone.\nAdd this line to its pre-commit hook:\n  rulelock check --staged\n", visible(strings.TrimSpace(s)))
+		fmt.Fprintf(w, "Your git hooks are managed by another tool (%s), so I left them alone.\nAdd this line to its pre-commit hook:\n  ruleseal check --staged\n", visible(strings.TrimSpace(s)))
 		return nil
 	}
 	dir, err := hooksDir(root)
@@ -591,7 +591,7 @@ func installHooks(root string, w io.Writer) error {
 	q := shellQuote(filepath.ToSlash(exe))
 	for _, h := range hookNames {
 		p := filepath.Join(dir, h)
-		saved := p + ".before-rulelock"
+		saved := p + ".before-ruleseal"
 		if b, err := os.ReadFile(p); err == nil && !bytes.Contains(b, []byte(hookMark)) {
 			if _, err := os.Lstat(saved); err == nil {
 				return fmt.Errorf("%s already exists; move it away first", saved)
@@ -603,9 +603,9 @@ func installHooks(root string, w io.Writer) error {
 		// If the program is missing, block the commit. A guard that silently
 		// stops working is worse than none.
 		body := "#!/bin/sh\n" + hookMark + "\n" +
-			"if [ ! -x " + q + " ]; then echo 'rulelock is missing, so rule files cannot be checked. Reinstall it, or delete this hook.' >&2; exit 1; fi\n" +
+			"if [ ! -x " + q + " ]; then echo 'ruleseal is missing, so rule files cannot be checked. Reinstall it, or delete this hook.' >&2; exit 1; fi\n" +
 			q + " check --staged >&2 || exit 1\n" +
-			"old=\"$0.before-rulelock\"\nif [ -x \"$old\" ]; then exec \"$old\" \"$@\"; fi\nexit 0\n"
+			"old=\"$0.before-ruleseal\"\nif [ -x \"$old\" ]; then exec \"$old\" \"$@\"; fi\nexit 0\n"
 		if err := writeAtomic(p, []byte(body), 0o755); err != nil {
 			return err
 		}
@@ -627,8 +627,8 @@ func uninstallHooks(root string) error {
 		if err := os.Remove(p); err != nil {
 			return err
 		}
-		if _, err := os.Lstat(p + ".before-rulelock"); err == nil {
-			if err := os.Rename(p+".before-rulelock", p); err != nil {
+		if _, err := os.Lstat(p + ".before-ruleseal"); err == nil {
+			if err := os.Rename(p+".before-ruleseal", p); err != nil {
 				return err
 			}
 		}
