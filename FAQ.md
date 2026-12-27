@@ -38,11 +38,11 @@ A hash shows that a file changed. It doesn't show who agreed to the change, beca
 
 No. When a commit contains a rule change, ruleseal leaves that change out, commits the rest, and tells the agent to carry on. The change waits in `ruleseal queue`. If the rule change was the only thing in the commit, the commit is empty, but the command still succeeds.
 
-Two things do stop: a merge that brings in an unapproved rule, and damage to the approvals themselves. The message says how to continue.
+Two things do stop: a merge that brings in an unapproved rule, and damage to the approvals themselves. A problem that was already on the branch doesn't stop new work. The message says how to continue.
 
 ### What about rebase, cherry-pick, fast-forward merges and `--no-verify`?
 
-Git doesn't let ruleseal stop these. It acts right after them instead: it puts the approved rules back in the folder, keeps the change in the queue, and tells the agent. The branch itself still has the unapproved rule until the next commit puts it right. The pull request check blocks it in any case.
+Git doesn't let ruleseal stop these. It acts right after them instead: it puts the approved rules back in the folder, keeps the change in the queue, and tells the agent. The branch itself still has the unapproved rule until the next commit, which puts it right on its own. The pull request check blocks it in any case.
 
 ### I edited a rule myself and it disappeared!
 

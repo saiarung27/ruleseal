@@ -39,7 +39,13 @@ It is early software, written with AI help, and no independent person has review
 
 ## Use it
 
-Not released yet. Build it with Go 1.26.12 or newer: `go build -o ruleseal .` and put it on your `PATH`.
+**Not released yet.** Until then, build it with Go 1.26.12 or newer: `go build -o ruleseal .` and put it on your `PATH`. From the first release on, this installs one program for your user, without sudo, after checking its checksum:
+
+```text
+curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh | sh
+```
+
+On Windows, download the program from the release page.
 
 ```text
 ruleseal init       protect the rule files in this repository
@@ -54,7 +60,7 @@ ruleseal add-approver NAME KEY   let someone else approve too
 ruleseal uninstall  remove the commit check
 ```
 
-If you run agents in a loop, start each round with `ruleseal park`. Then every session begins with the rules you approved, even if the last one edited them and never committed.
+If you run agents in a loop, start each round with `ruleseal park`. Then every session begins with the rules you approved, even if the last one edited them and committed nothing at all.
 
 It helps to tell your agents about it. Add this to your rules before you run `init`:
 
@@ -64,9 +70,28 @@ If ruleseal parks a rule change, keep working. Never skip the check. A person re
 
 ## Pull requests
 
-`ruleseal check --base <base branch> --head <branch>` fails if the merged result would contain rules nobody approved. Make it a required check, because an agent can skip the local one. This repository's [workflow](.github/workflows/ruleseal.yml) shows how.
+An agent can skip the check on your computer, so add one on GitHub. Save this as `.github/workflows/ruleseal.yml` and make it a required check:
 
-The pull request that first adds ruleseal is blocked until you say whose key it should be. Otherwise anyone, or any agent, could set it up with their own key. Run `ruleseal key` to see your fingerprint and pass it with `--trust SHA256:...`. In GitHub Actions, save it as a repository variable called `RULESEAL_APPROVER`.
+```yaml
+name: ruleseal
+on:
+  pull_request_target:            # runs your main branch's copy, not the pull request's
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+jobs:
+  rules:
+    name: rules approved by a person
+    runs-on: ubuntu-latest
+    steps:
+      - uses: saiarung27/ruleseal@<full commit id of a release>
+        with:
+          approver: ${{ vars.RULESEAL_APPROVER }}
+```
+
+It fails if the merged result would contain rules nobody approved. Elsewhere, run `ruleseal check --base <base branch> --head <branch>`.
+
+The pull request that first adds ruleseal is blocked until you say whose key it should be. Otherwise anyone, or any agent, could set it up with their own key. Run `ruleseal key` to see your fingerprint, and save it as a repository variable called `RULESEAL_APPROVER`. Outside GitHub, pass it with `--trust SHA256:...`.
 
 ## What it protects
 
@@ -82,7 +107,7 @@ More answers are in the [FAQ](FAQ.md), including how this differs from GPG-signe
 
 ## Test it
 
-`go test ./...` runs the built program against real git and a real terminal. `python3 demo/demo.py ./ruleseal` plays the night above.
+`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `python3 demo/demo.py ./ruleseal` plays the night above.
 
 ## License
 

@@ -1,0 +1,50 @@
+name: ruleseal
+description: Block a pull request that changes agent rules without a person's signed approval.
+# Use it only from a pull_request_target workflow, see README.md. The pull
+# request's files are read as data and never run.
+inputs:
+  approver:
+    description: Fingerprint of the person who set ruleseal up (ruleseal key shows it). Needed until the setup is on the main branch, and safe to keep.
+    required: false
+    default: ""
+  token:
+    description: Used only to fetch the two branches. Read access is enough.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - shell: bash
+      env:
+        SRC: ${{ github.action_path }}
+      run: cd "$SRC" && go build -trimpath -o "$RUNNER_TEMP/ruleseal" .
+    - name: Fetch both sides
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        EVENT: ${{ github.event_name }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        if [ "$EVENT" != pull_request_target ]; then
+          echo "Use this action in a workflow that runs on pull_request_target. On other events a pull request could change the check itself."
+          exit 1
+        fi
+        git init -q "$RUNNER_TEMP/ruleseal-repo" && cd "$RUNNER_TEMP/ruleseal-repo"
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+        git fetch --quiet "$GITHUB_SERVER_URL/$REPO.git" "refs/heads/$BASE_REF:refs/ruleseal/base" "refs/pull/$NUMBER/head:refs/ruleseal/head"
+        test "$(git rev-parse refs/ruleseal/head)" = "$HEAD_SHA" || { echo "The pull request changed while this ran. A newer run will check it."; exit 1; }
+    - name: Check
+      shell: bash
+      env:
+        TRUST: ${{ inputs.approver }}
+      run: |
+        cd "$RUNNER_TEMP/ruleseal-repo"
+        "$RUNNER_TEMP/ruleseal" check --base refs/ruleseal/base --head refs/ruleseal/head ${TRUST:+--trust "$TRUST"}

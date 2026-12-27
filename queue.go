@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -243,7 +244,7 @@ func putBack(root string, only map[string]bool) (done []Finding, left []Finding,
 		problems = append(problems, p)
 	}
 	if len(problems) > 0 {
-		return nil, nil, damaged(problems)
+		return nil, nil, damaged(problems, base)
 	}
 	fs, _, err := s.findings(t)
 	if err != nil {
@@ -281,10 +282,15 @@ func writeContent(root, p string, c Content) error {
 	full := filepath.Join(root, filepath.FromSlash(p))
 	if c.Kind == kindFile {
 		mode := os.FileMode(0o644)
+		text := c.Text
 		if fi, err := os.Lstat(full); err == nil && fi.Mode().IsRegular() {
 			mode = fi.Mode().Perm()
+			// Keep Windows line endings if the file has them.
+			if was, err := readSmall(full); err == nil && bytes.Contains(was, []byte("\r\n")) {
+				text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
+			}
 		}
-		return writeAtomic(full, c.Text, mode)
+		return writeAtomic(full, text, mode)
 	}
 	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -335,19 +341,28 @@ func unfinishedWork(root string) (string, error) {
 	return "", nil
 }
 
-// park takes unapproved rule changes out of the commit being made. It returns
-// what it left out, or a reason why it could not.
-func park(root string, t *Tree, s *State, fs []Finding) (parked []Finding, why string, err error) {
+// Parked says what happened to the unapproved rule changes around a commit.
+type Parked struct {
+	out      []Finding // left out of the commit
+	repaired []Finding // already on the branch; the commit puts the approved version back
+	stays    []Finding // already on the branch, and only a person can sort it out
+	stuck    string    // why nothing could be done, so the commit has to stop
+}
+
+// park takes unapproved rule changes out of the commit being made, so that
+// everything else can go through.
+func park(root string, t *Tree, s *State, fs []Finding) (r Parked, err error) {
 	// Leaving something out of a merge would mark it as merged and lose it.
-	if why, err := unfinishedWork(root); err != nil || why != "" {
-		return nil, why, err
+	if r.stuck, err = unfinishedWork(root); err != nil || r.stuck != "" {
+		return r, err
 	}
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		return nil, "", nil
+		r.stuck = "this is the first commit"
+		return r, nil
 	}
 	head, err := commitTree(root, "HEAD")
 	if err != nil {
-		return nil, "", err
+		return r, err
 	}
 	next := *t
 	next.files = map[string]treeFile{}
@@ -355,14 +370,13 @@ func park(root string, t *Tree, s *State, fs []Finding) (parked []Finding, why s
 		next.files[p] = f
 	}
 	var index strings.Builder
-	leaveOut := func(f Finding) {
-		parked = append(parked, f)
-		if was, ok := head.files[f.Path]; ok {
-			next.files[f.Path] = was
-			fmt.Fprintf(&index, "%s %s\t%s\x00", was.mode, was.oid, f.Path)
+	set := func(p string, f treeFile, ok bool) {
+		if ok {
+			next.files[p] = f
+			fmt.Fprintf(&index, "%s %s\t%s\x00", f.mode, f.oid, p)
 		} else {
-			delete(next.files, f.Path)
-			fmt.Fprintf(&index, "0 %s\t%s\x00", strings.Repeat("0", 40), f.Path)
+			delete(next.files, p)
+			fmt.Fprintf(&index, "0 %s\t%s\x00", strings.Repeat("0", 40), p)
 		}
 	}
 	// Start with the rule files themselves. An ordinary file that only counts as
@@ -370,38 +384,84 @@ func park(root string, t *Tree, s *State, fs []Finding) (parked []Finding, why s
 	// in the commit.
 	for _, f := range fs {
 		if isRuleName(f.Path) || len(f.Old) > 0 {
-			leaveOut(f)
+			r.out = append(r.out, f)
+			was, ok := head.files[f.Path]
+			set(f.Path, was, ok)
 		}
 	}
 	left, _, err := s.findings(&next)
 	if err != nil {
-		return nil, "", err
+		return r, err
 	}
-	if len(left) > 0 {
-		for _, f := range left {
-			if next.files[f.Path] != head.files[f.Path] {
-				leaveOut(f)
-			}
+	for _, f := range left {
+		was, ok := head.files[f.Path]
+		if next.files[f.Path] != was {
+			r.out = append(r.out, f)
+			set(f.Path, was, ok)
+			continue
 		}
-		// Only go on if the commit will then hold nothing but approved rules.
-		if left, _, err = s.findings(&next); err != nil || len(left) > 0 {
-			return nil, "an earlier commit on this branch already has it", err
+		// The last commit already has it, so this one makes nothing worse.
+		if len(f.Old) > 1 || !isRuleName(f.Path) {
+			r.stays = append(r.stays, f)
+			continue
+		}
+		// Put the approved version back on the branch.
+		good, ok, err := approvedBlob(root, t, s, f)
+		if err != nil {
+			return r, err
+		}
+		set(f.Path, good, ok)
+		r.repaired = append(r.repaired, f)
+	}
+	// Only go on if the commit adds nothing that nobody approved.
+	if left, _, err = s.findings(&next); err != nil {
+		return r, err
+	}
+	for _, f := range left {
+		if next.files[f.Path] != head.files[f.Path] {
+			r.stuck = "it could not be separated from the rest"
+			return r, nil
 		}
 	}
-	for _, f := range parked {
+	copies := append(slices.Clone(r.out), r.repaired...) // the same text twice is kept once
+	for _, f := range r.repaired {
+		if !slices.ContainsFunc(r.out, func(o Finding) bool { return o.Path == f.Path }) {
+			r.out = append(r.out, f)
+		}
+	}
+	for _, f := range copies {
 		if f.Now.Kind == kindHuge {
 			continue // still in the person's folder; too large to be worth a copy
 		}
 		if err := enqueue(root, t, s, f, !isRuleName(f.Path)); err != nil {
-			return nil, "", err
+			return r, err
 		}
 	}
 	c := gitCommand(root, "update-index", "-z", "--index-info")
 	c.Stdin = strings.NewReader(index.String())
 	if out, err := c.CombinedOutput(); err != nil {
-		return nil, "", fmt.Errorf("cannot leave the rule change out of this commit: %s", out)
+		return r, fmt.Errorf("cannot leave the rule change out of this commit: %s", out)
 	}
-	return parked, "", nil
+	return r, nil
+}
+
+// approvedBlob stores the approved version of f in git, ready to be committed.
+func approvedBlob(root string, t *Tree, s *State, f Finding) (treeFile, bool, error) {
+	c, _, err := s.approvedNow(t, f.Path)
+	if err != nil || c.Kind == kindDeleted {
+		return treeFile{}, false, err
+	}
+	cmd := gitCommand(root, "hash-object", "-w", "--stdin")
+	cmd.Stdin = bytes.NewReader(c.Text)
+	out, err := cmd.Output()
+	if err != nil {
+		return treeFile{}, false, fmt.Errorf("cannot store the approved version of %s in git", f.Path)
+	}
+	mode := "100644"
+	if c.Kind == kindSymlink {
+		mode = "120000"
+	}
+	return treeFile{symlink: c.Kind == kindSymlink, oid: strings.TrimSpace(string(out)), mode: mode}, true, nil
 }
 
 // nothingLeft reports whether the commit is empty now.
@@ -416,7 +476,14 @@ func nothingLeft(root string) (bool, error) {
 
 // afterPark puts the approved rules back in the folder too, and tells the agent
 // and the person what happened.
-func afterPark(w io.Writer, root string, s *State, t *Tree, fs []Finding, empty bool) {
+func afterPark(w io.Writer, root string, s *State, t *Tree, r Parked, empty bool) {
+	for _, f := range r.stays {
+		fmt.Fprintf(w, "Note: %s on this branch still needs a person: %s.\n", visible(f.Path), f.Why)
+	}
+	fs := r.out
+	if len(fs) == 0 {
+		return
+	}
 	fmt.Fprintln(w, "PARKED: a rule change was left out of this commit and is waiting for a person.")
 	only := map[string]bool{}
 	for _, f := range fs {
@@ -431,6 +498,9 @@ func afterPark(w io.Writer, root string, s *State, t *Tree, fs []Finding, empty 
 		fmt.Fprintln(w, "Nothing else was in this commit, so it is empty.")
 	} else {
 		fmt.Fprintln(w, "Everything else is in this commit.")
+	}
+	for _, f := range r.repaired {
+		fmt.Fprintf(w, "An earlier commit already had a version of %s that nobody approved. This one puts the approved version back on this branch.\n", visible(f.Path))
 	}
 	done, left, err := putBack(root, only)
 	for _, f := range done {
@@ -504,29 +574,63 @@ func skippedNote(f Finding) string {
 	return fmt.Sprintf("the last commit on this branch has a version of %s that nobody approved. The commit check was skipped, or git did not run it", f.Path)
 }
 
-// cmdAfter runs after git has already made or moved commits. It cannot undo
-// that, but it can make sure agents keep reading approved rules.
-func cmdAfter(root, hook string) error {
+// cmdAfter runs after git has already made or moved commits, or switched
+// branches. It cannot undo that, but it can make sure agents keep reading
+// approved rules.
+func cmdAfter(root string, args []string) error {
+	hook := ""
+	if len(args) > 0 {
+		hook = args[0]
+	}
+	switching := hook == "post-checkout"
+	if switching && (len(args) != 4 || args[3] != "1") {
+		return nil // only files were restored
+	}
 	if hook != "post-rewrite" { // that one runs last, when a rebase is done
 		if more, err := moreToCome(root); err != nil || more {
 			return err // changing files now could make git stop half-way
 		}
 	}
-	_, s, _, err := diskFindings(root)
+	_, s, loose, err := diskFindings(root)
 	if err != nil {
 		return err
 	}
 	fs, err := skipped(root, s)
-	if err != nil || len(fs) == 0 {
+	if err != nil {
 		return err
 	}
-	fmt.Println("NOT APPROVED: this branch now has a rule change that no person approved.")
-	only := map[string]bool{}
-	for _, f := range fs {
-		fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
-		only[f.Path] = isRuleName(f.Path)
+	if switching {
+		// Changing files here would make git refuse to switch back.
+		if len(fs) > 0 {
+			fmt.Println("NOT APPROVED: this branch has a rule change that no person approved.")
+			for _, f := range fs {
+				fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
+			}
+			fmt.Print("\nAgent:  before you work here, run  ruleseal park  and follow the approved rules.\nPerson: ruleseal park, or ruleseal approve\n")
+		}
+		return nil
 	}
-	fmt.Println("It came with a rebase, cherry-pick, fast-forward merge or skipped check, which git does not let ruleseal stop.")
+	only := map[string]bool{}
+	if len(fs) > 0 {
+		fmt.Println("NOT APPROVED: this branch now has a rule change that no person approved.")
+		for _, f := range fs {
+			fmt.Printf("  - %s: %s\n", visible(f.Path), f.Why)
+			only[f.Path] = isRuleName(f.Path)
+		}
+		fmt.Println("It came with a rebase, cherry-pick, fast-forward merge or skipped check, which git does not let ruleseal stop.")
+	}
+	// Edits that are in no commit at all. Without a terminal nobody is in the
+	// middle of typing them, so the next agent must not read them.
+	if c, err := openConsole(); err == nil {
+		c.in.Close()
+	} else {
+		for _, f := range loose {
+			only[f.Path] = only[f.Path] || isRuleName(f.Path)
+		}
+	}
+	if len(only) == 0 {
+		return nil
+	}
 	done, left, err := putBack(root, only)
 	for _, f := range done {
 		fmt.Printf("%s in this folder is the approved version again. A copy of the change is in the queue.\n", visible(f.Path))
@@ -537,8 +641,10 @@ func cmdAfter(root, hook string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print("\nAgent:  go on with your next task. Include the approved rule files in your next commit, so this branch is right again.\n" +
-		"Person: when you have time, run  ruleseal queue\n")
+	if len(done)+len(left)+len(fs) > 0 {
+		fmt.Print("\nAgent:  this is not an error. Go on with your next task, and do not make the rule change again.\n" +
+			"Person: when you have time, run  ruleseal queue\n")
+	}
 	return nil
 }
 
@@ -593,7 +699,7 @@ func cmdQueue(root string, args []string) error {
 	}
 	if len(wrong) > 0 { // nothing below would mean anything
 		fmt.Printf("%s waiting, but there is a problem to solve first.\n", count(len(ws), "saved rule change"))
-		return damaged(wrong)
+		return damaged(wrong, base)
 	}
 	skip, err := skipped(root, s)
 	if err != nil {

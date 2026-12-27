@@ -16,7 +16,7 @@ const hookMark = "# ruleseal hook"
 // The first two can stop a commit. Git gives nobody a way to stop a rebase, a
 // cherry-pick, a fast-forward merge or --no-verify, so the others run afterwards
 // and put the approved rules back in the folder.
-var hookNames = []string{"pre-commit", "pre-merge-commit", "post-commit", "post-merge", "post-rewrite"}
+var hookNames = []string{"pre-commit", "pre-merge-commit", "post-commit", "post-merge", "post-rewrite", "post-checkout"}
 
 // hooksDirs returns this repository's own hooks folder and the one git really
 // uses. They differ when core.hooksPath is set, often to a folder shared by many
@@ -39,7 +39,7 @@ func hookBody(name, q string) string {
 		// on. A merge has to stop instead, or the change would be lost.
 		run = q + " check --staged --park >&2 || exit 1"
 	case strings.HasPrefix(name, "post-"):
-		run, fail = q+" after "+name+" >&2 </dev/null", ":"
+		run, fail = q+" after "+name+" \"$@\" >&2 </dev/null", ":"
 	}
 	return "#!/bin/sh\n" + hookMark + "\n" +
 		"if [ ! -x " + q + " ]; then echo '" + missing + "' >&2; " + fail + "\nelse " + run + "\nfi\n" +

@@ -18,7 +18,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.1.0-dev"
+var version = "0.1.0-dev" // set by release.sh
 
 const usage = `ruleseal: agents can suggest changes to their rules, only you can approve them.
 
@@ -85,12 +85,12 @@ func run(args []string) error {
 		}
 		return cmdQueue(root, args[1:])
 	}
-	if args[0] == "after" && len(args) <= 2 { // for the hooks that run after git is done
+	if args[0] == "after" { // for the hooks that run after git is done
 		root, err := repoRoot()
 		if err != nil {
 			return err
 		}
-		return cmdAfter(root, strings.Join(args[1:], ""))
+		return cmdAfter(root, args[1:])
 	}
 	opts := map[string]string{}
 	var ids []string
@@ -265,16 +265,16 @@ func cmdCheck(root string, opts map[string]string) error {
 	}
 	stuck := ""
 	if opts["--park"] != "" && len(problems) == 0 {
-		var parked []Finding
-		if parked, stuck, err = park(root, t, s, fs); err != nil {
+		r, err := park(root, t, s, fs)
+		if err != nil {
 			return err
 		}
-		if len(parked) > 0 {
+		if stuck = r.stuck; stuck == "" {
 			empty, err := nothingLeft(root)
 			if err != nil {
 				return err
 			}
-			afterPark(os.Stdout, root, s, t, parked, empty)
+			afterPark(os.Stdout, root, s, t, r, empty)
 			return nil // even if nothing is left: a failing command could end an agent's run
 		}
 	}
@@ -287,8 +287,7 @@ func cmdCheck(root string, opts map[string]string) error {
 	}
 	printNotes(os.Stdout, notes)
 	if stuck != "" {
-		fmt.Printf("\nThe change could not be left out, because %s.\n", stuck)
-		printWayBack(os.Stdout, s, fs)
+		fmt.Printf("\nThe change could not be left out, because %s.\nIf it is a merge you can leave for later:  git merge --abort\n", stuck)
 	}
 	if opts["--staged"] != "" && opts["--park"] == "" {
 		fmt.Println("\nTo go on without this merge:  git merge --abort")
@@ -296,23 +295,6 @@ func cmdCheck(root string, opts map[string]string) error {
 	fmt.Print("\nPerson: run  ruleseal diff  and then  ruleseal approve\n" +
 		"Agent:  you cannot approve this. Leave the rule files as they were, or ask the person to review your suggestion.\n")
 	return errNotApproved
-}
-
-// printWayBack gives the exact commands that put the approved rules back, so an
-// agent can go on without a person.
-func printWayBack(w io.Writer, s *State, fs []Finding) {
-	fmt.Fprintln(w, "To go on without the change, put the approved version back:")
-	for _, f := range fs {
-		p := shellQuote(visible(f.Path))
-		switch {
-		case len(f.Old) == 0:
-			fmt.Fprintf(w, "  git rm --cached -- %s\n", p)
-		case len(f.Old) == 1 && s.Records[f.Old[0]].Kind == kindFile:
-			fmt.Fprintf(w, "  cp %s/%s %s && git add -- %s\n", textDir, s.Records[f.Old[0]].SHA256, p, p)
-		default:
-			fmt.Fprintf(w, "  %s needs a person: it has no single approved version\n", visible(f.Path))
-		}
-	}
 }
 
 func printNotes(w io.Writer, notes []string) {
@@ -417,7 +399,7 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 		problems = append(problems, p)
 	}
 	if len(problems) > 0 {
-		return damaged(problems)
+		return damaged(problems, base)
 	}
 	if len(fs) == 0 {
 		fmt.Println("Nothing to approve.")
@@ -488,10 +470,13 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	return nil
 }
 
-func damaged(problems []string) error {
+func damaged(problems []string, base *State) error {
 	out := "the approval history is damaged, so nothing can be approved yet:"
 	for _, p := range problems {
 		out += "\n  ! " + visible(p)
+	}
+	if len(base.Problems) > 0 { // then the last commit cannot help
+		return errors.New(out + "\nThe last commit already has this problem. Find the commit that brought it in and undo it:\n  git log --oneline -- " + storeDir)
 	}
 	return errors.New(out + "\nRestore it from git first: git checkout HEAD -- " + storeDir)
 }
@@ -567,7 +552,7 @@ func cmdInit(root string) error {
 	}
 	if s.Setup { // a clone of a protected repository: join it, never redo it
 		if len(s.Problems) > 0 {
-			return damaged(s.Problems)
+			return damaged(s.Problems, base)
 		}
 		if p, _ := pinProblem(root, s); p != "" {
 			return errors.New(p)
@@ -776,6 +761,9 @@ func cmdLog(root string) error {
 			if o := s.Records[old]; o != nil {
 				fmt.Printf(", replacing %s (%s)", old[:8], visible(o.Reason))
 			}
+		}
+		if r.gap {
+			fmt.Print(", replacing one that is not in this branch")
 		}
 		fmt.Printf("  [%s]\n", r.ID[:8])
 	}

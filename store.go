@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +63,7 @@ type Record struct {
 	Approval
 	ID     string
 	signer string // authorized-key line of the key that really signed it
+	gap    bool   // an approval it replaced is not here
 }
 
 type State struct {
@@ -259,8 +261,13 @@ func loadState(t *Tree) (*State, error) {
 	for _, id := range ids {
 		r := s.Records[id]
 		for _, old := range r.Replaces {
-			o := s.Records[old]
-			if o == nil || o.Path != r.Path {
+			switch o := s.Records[old]; {
+			case o == nil && r.Path != configPath:
+				// A cherry-pick brings an approval without the ones before it.
+				// The text is signed all the same, so this is not damage. If
+				// someone removed approvals, compare finds that.
+				r.gap = true
+			case o == nil || o.Path != r.Path:
 				bad("an earlier approval of %s is missing (needed by %s)", r.Path, id[:16])
 			}
 			replaced[old] = true
@@ -444,6 +451,9 @@ func (s *State) findings(t *Tree) ([]Finding, []string, error) {
 			f.Why = "new rule file, never approved"
 		case len(heads) > 1:
 			f.Why = "two branches approved different versions; approve the combined text"
+			if slices.ContainsFunc(heads, func(id string) bool { return s.Records[id].gap }) {
+				f.Why = "it has approvals that do not follow each other, because of a cherry-pick or because some were removed; read the text and approve it"
+			}
 		case now.Kind == kindDeleted:
 			f.Why = "approved rule file is missing"
 		default:

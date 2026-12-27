@@ -4,11 +4,16 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/creack/pty"
 )
 
 func (r *repo) committed(p string) string {
@@ -212,27 +217,103 @@ func TestQueueHoldsBackAsLittleAsPossible(t *testing.T) {
 	}
 }
 
-// If the change is already in an earlier commit, the message must contain
-// commands that really let the agent carry on.
-func TestQueueWayBackWorks(t *testing.T) {
+// An unapproved rule that got into the branch must not hold up the work that
+// follows. The next commit, whatever is in it, puts the branch right.
+func TestQueueNextCommitRepairsTheBranch(t *testing.T) {
 	r := protected(t)
+	r.write("gone/AGENTS.md", "keep me\n")
+	r.approve("second file")
+	r.commitAll("second file")
 	r.write("AGENTS.md", weak)
 	r.write("sub/AGENTS.md", "never approved\n")
+	os.RemoveAll(filepath.Join(r.dir, "gone"))
 	r.ok("git", "add", "-A")
 	r.ok("git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "made without ruleseal")
 	r.write("app.go", "package app // more\n")
-	r.ok("git", "add", "-A")
-	out := r.blocked("an earlier commit on this branch already has it", "git", "commit", "-qm", "go on")
-	cmds := regexp.MustCompile(`(?m)^  (cp|git rm) .*$`).FindAllString(out, -1)
-	if len(cmds) != 2 {
-		t.Fatalf("%q\n%s", cmds, out)
+	r.ok("git", "add", "app.go") // only the work, not the rules
+	out := r.ok("git", "commit", "-qm", "go on")
+	if !strings.Contains(out, "puts the approved version back on this branch") {
+		t.Fatal(out)
 	}
-	for _, c := range cmds {
-		r.ok("sh", "-c", strings.TrimSpace(c))
+	if r.committed("AGENTS.md") != rules || r.committed("gone/AGENTS.md") != "keep me\n" || !strings.Contains(r.committed("app.go"), "more") {
+		t.Fatal("the branch is not right again")
 	}
-	r.ok("git", "commit", "-qm", "go on")
-	if r.committed("AGENTS.md") != rules || !strings.Contains(r.committed("app.go"), "more") {
-		t.Fatal("not back to the approved rules")
+	if _, code := r.try("git", "show", "HEAD:sub/AGENTS.md"); code == 0 {
+		t.Fatal("a rule file nobody approved is still on the branch")
+	}
+	if r.read("AGENTS.md") != rules || r.read("gone/AGENTS.md") != "keep me\n" {
+		t.Fatal("the folder is not right again")
+	}
+	out = r.ok(bin, "queue")
+	if !strings.Contains(out, "+ Agents may ask") || !strings.Contains(out, "+ never approved") {
+		t.Fatalf("text was lost:\n%s", out)
+	}
+	if out := r.ok("git", "status", "--porcelain"); out != "" {
+		t.Fatal(out)
+	}
+	r.ok(bin, "check", "--base", "HEAD~2", "--head", "HEAD")
+}
+
+// An agent edits a rule, commits its other work and never mentions the rule.
+// No terminal means nobody is typing, so the folder is put right. A person who
+// is still writing at a terminal is left alone.
+func TestAfterLooseEdits(t *testing.T) {
+	r := protected(t)
+	commit := func(terminal bool, n string) string {
+		t.Helper()
+		r.write("AGENTS.md", weak)
+		r.write("app.go", "package app // "+n+"\n")
+		r.ok("git", "add", "app.go")
+		c := exec.Command("git", "commit", "-qm", n)
+		c.Dir, c.Env = r.dir, r.env()
+		if !terminal {
+			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			out, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			return string(out)
+		}
+		f, err := pty.Start(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		out, _ := io.ReadAll(f)
+		if err := c.Wait(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		return string(out)
+	}
+	if out := commit(true, "person"); r.read("AGENTS.md") != weak || out != "" {
+		t.Fatalf("a person's unfinished edit was touched:\n%s", out)
+	}
+	if out := commit(false, "agent"); r.read("AGENTS.md") != rules || !strings.Contains(out, "AGENTS.md in this folder is the approved version again") {
+		t.Fatalf("the agent goes on reading its own rule:\n%s", out)
+	}
+	if out := r.ok(bin, "queue"); !strings.Contains(out, "+ Agents may ask") {
+		t.Fatal(out)
+	}
+}
+
+func TestAfterSwitchingBranches(t *testing.T) {
+	r := protected(t)
+	if out := r.ok("git", "checkout", "-qb", "clean"); out != "" {
+		t.Fatalf("an ordinary switch must be quiet: %s", out)
+	}
+	r.write("AGENTS.md", weak)
+	r.ok("git", "-c", "core.hooksPath=/dev/null", "commit", "-qam", "w")
+	r.ok("git", "checkout", "-q", "main")
+	out := r.ok("git", "checkout", "-q", "clean")
+	if !strings.Contains(out, "AGENTS.md: changed since it was approved") || !strings.Contains(out, "ruleseal park") {
+		t.Fatalf("nobody is told:\n%s", out)
+	}
+	if out := r.ok("git", "checkout", "-q", "HEAD", "--", "app.go"); out != "" {
+		t.Fatalf("restoring a file is not a switch: %s", out)
+	}
+	r.ok("git", "checkout", "-q", "main") // and switching away still works
+	if out := r.ok("git", "checkout", "-q", "HEAD", "--", "AGENTS.md"); out != "" {
+		t.Fatalf("restoring a file is not a switch: %s", out)
 	}
 }
 
@@ -780,4 +861,127 @@ func TestAfterWaitsForAllPicks(t *testing.T) {
 	if out, _ := r.try(bin, "queue"); !strings.Contains(out, "+ More.") {
 		t.Fatal(out)
 	}
+}
+
+// Neither of these can be repaired without a person, and neither is made worse
+// by the next commit, so the work goes on.
+func TestQueueOldProblemsDoNotStopNewWork(t *testing.T) {
+	r := protected(t)
+	work := func(n string) string {
+		t.Helper()
+		r.write("app.go", "package app // "+n+"\n")
+		r.ok("git", "add", "app.go")
+		out := r.ok("git", "commit", "-qm", n)
+		if !strings.Contains(r.committed("app.go"), n) {
+			t.Fatal("the work was not committed")
+		}
+		return out
+	}
+	r.write("AGENTS.md", rules+"@docs/later.md\n") // a document that does not exist yet
+	r.approve("import")
+	r.commitAll("import")
+	r.write("docs/later.md", "somebody else wrote this\n")
+	r.ok("git", "add", "-A")
+	r.ok("git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "docs")
+	if out := work("one"); !strings.Contains(out, "docs/later.md on this branch still needs a person") || r.committed("docs/later.md") == "" {
+		t.Fatal(out)
+	}
+	r.approve("the document is fine")
+	r.commitAll("approved")
+	if out := work("two"); out != "" {
+		t.Fatal(out)
+	}
+
+	// Two branches approved different texts, and a rebase joined them.
+	base := r.read("AGENTS.md")
+	r.ok("git", "checkout", "-qb", "side")
+	r.write("AGENTS.md", "Top.\n"+base)
+	r.approve("side")
+	r.commitAll("side")
+	r.ok("git", "checkout", "-q", "main")
+	r.write("AGENTS.md", base+"Bottom.\n")
+	r.approve("main")
+	r.commitAll("main")
+	r.ok("git", "checkout", "-q", "side")
+	r.ok("git", "rebase", "-q", "main")
+	if out := work("three"); !strings.Contains(out, "AGENTS.md on this branch still needs a person") {
+		t.Fatal(out)
+	}
+	r.blocked("two branches approved different versions", bin, "check", "--base", "main", "--head", "side")
+	r.approve("the combined text")
+	r.commitAll("combined")
+	r.ok(bin, "check", "--base", "main", "--head", "side")
+}
+
+// Found by the random long run: a cherry-picked approval looked like damage,
+// which stopped all work and could not be approved away.
+func TestCherryPickedApproval(t *testing.T) {
+	r := protected(t)
+	r.ok("git", "checkout", "-qb", "side")
+	r.write("AGENTS.md", "One.\n"+rules)
+	r.approve("one")
+	r.commitAll("one")
+	r.write("AGENTS.md", "One.\n"+rules+"Two.\n")
+	r.approve("two")
+	r.commitAll("two")
+	r.write("sub/AGENTS.md", "a\n")
+	r.approve("new file")
+	r.commitAll("new file")
+	r.write("sub/AGENTS.md", "b\n")
+	r.approve("changed file")
+	r.commitAll("changed file")
+	r.ok("git", "checkout", "-q", "main")
+
+	// The whole text is one the person signed: nothing to ask.
+	if out, code := r.try("git", "cherry-pick", "-X", "theirs", "side"); code != 0 {
+		r.ok("git", "add", "-A") // "changed here, missing there" is a conflict in git
+		r.ok("git", "commit", "-qnm", "picked")
+		_ = out
+	}
+	r.ok(bin, "check")
+
+	// This mixes two versions, so somebody has to read it. But work goes on.
+	r.ok("git", "cherry-pick", "side~2")
+	r.write("app.go", "package app // more\n")
+	r.ok("git", "add", "app.go")
+	r.ok("git", "commit", "-qm", "work")
+	r.blocked("because of a cherry-pick", bin, "check")
+	r.approve("the mix is fine")
+	r.commitAll("approved")
+	r.ok(bin, "check")
+	r.ok(bin, "check", "--base", "HEAD~1", "--head", "HEAD")
+	if out := r.ok(bin, "log"); !strings.Contains(out, "not in this branch") {
+		t.Fatal(out)
+	}
+	if out := r.ok(bin, "queue"); !strings.Contains(out, "No rule changes") {
+		t.Fatal(out)
+	}
+	// Removing approvals is still caught against the branch they were on.
+	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*"))
+	r.ok("git", "checkout", "-qb", "thief")
+	for _, p := range recs {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), `"two"`) {
+			os.Remove(p)
+			os.Remove(strings.TrimSuffix(p, ".json") + ".sig")
+		}
+	}
+	r.ok("git", "add", "-A")
+	r.ok("git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "remove one")
+	r.blocked("was removed", bin, "check", "--base", "main", "--head", "thief")
+}
+
+func TestParkKeepsWindowsLineEndings(t *testing.T) {
+	r := protected(t)
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	r.write("AGENTS.md", crlf(weak))
+	r.ok(bin, "park")
+	if got := r.read("AGENTS.md"); got != crlf(rules) {
+		t.Fatalf("%q", got)
+	}
+	r.ok(bin, "check")
+	r.approve("x")
+	if got := r.read("AGENTS.md"); got != crlf(weak) {
+		t.Fatalf("%q", got)
+	}
+	r.ok(bin, "check")
 }

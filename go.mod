@@ -1,4 +1,4 @@
-module ruleseal
+module github.com/saiarung27/ruleseal
 
 go 1.26.12
 

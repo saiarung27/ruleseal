@@ -709,7 +709,7 @@ func TestHistoryCannotLoseALink(t *testing.T) {
 	}
 	r.ok("git", "add", "-A")
 	r.ok("git", "commit", "-qnm", "hide a step") // nothing earlier to compare with now
-	r.blocked("an earlier approval of AGENTS.md is missing", bin, "check")
+	r.blocked("approvals that do not follow each other", bin, "check")
 }
 
 // ---- answers given in FAQ.md ----
