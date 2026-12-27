@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +24,7 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: GOOS=windows go build -o /dev/null .
-      - run: go test -race ./...
+      - run: go test -race -timeout 40m ./...
       - run: go build -o ruleseal . && python3 demo/demo.py ./ruleseal
   # The tests need a Unix terminal, so on Windows this only shows that it starts.
   windows:

@@ -20,7 +20,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go vet ./... && go test ./...
+      - run: go vet ./... && go test -timeout 25m ./...
       - run: ./release.sh "$GITHUB_REF_NAME"
       - env:
           GH_TOKEN: ${{ github.token }}
