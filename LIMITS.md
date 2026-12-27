@@ -23,8 +23,9 @@
 ## Tested
 
 - **Linux:** real git, a real terminal, and next to the real pre-commit and Husky. A random run did 3,600 steps the way an agent might, over 24 repositories, and checked the result after each one.
-- **Windows:** the Windows program and Git for Windows have been run through setup, a parked change, approval and repair, but under Wine on Linux and not on a Windows computer.
+- **Windows:** the Windows program and Git for Windows have been run through setup, a parked change, approval and repair, with six agents at once as well, but under Wine on Linux and not on a Windows computer. `wincheck` repeats all of it on a real one.
 - **macOS:** it compiles, but it has not been run there.
 - **GitHub Actions:** every step of the action has been run on a computer, but not yet by GitHub.
-- **AI agents:** one kind of live agent has worked with it, for minutes and not a whole night. AI agents audited it three times on 27 December 2026.
+- **Many agents at once:** six working in their own worktrees and four committing in one folder, as scripts and on Linux.
+- **AI agents:** one kind of live agent has worked with it, for minutes at a time, not for days. AI agents audited it three times on 27 December 2026.
 - No independent person has reviewed its security.

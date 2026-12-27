@@ -67,12 +67,12 @@ def typed(clock, note, before, cmd, after, hold):
 
 def wrap(ls): return [p for l in ls for p in ([l] if len(l) <= 70 else [l[:l.rfind(" ", 0, 70)], "  " + l[l.rfind(" ", 0, 70) + 1:]])]
 
-typed("2:07", "your agent is working, you are asleep", [], "git commit -m 'add app, tidy up docs'", wrap(parked), 5200)
-typed("2:08", "the next session still reads your rule", [], "grep ask AGENTS.md", [kept], 2300)
-typed("8:30", "good morning", [], "ruleseal queue", wrap(queue), 4800)
-typed("8:31", "your decision, one passphrase", [], "ruleseal approve", ["Passphrase to approve (or Ctrl+C to refuse):"] + approved, 2600)
+typed("AGENT", "is working, day or night", [], "git commit -m 'add app, tidy up docs'", wrap(parked), 5200)
+typed("AGENT", "the next session still reads your rule", [], "grep ask AGENTS.md", [kept], 2300)
+typed("YOU", "look when you have time", [], "ruleseal queue", wrap(queue), 4800)
+typed("YOU", "your decision, one passphrase", [], "ruleseal approve", ["Passphrase to approve (or Ctrl+C to refuse):"] + approved, 2600)
 end = Image.new("RGB", (W, H), BG); d = ImageDraw.Draw(end)
-for y, text, f, c in ((95, "Your agent can work all night.", big, FG), (140, "It can't rewrite its own orders", big, GOLD), (180, "while you sleep.", big, GOLD), (255, "ruleseal: free, local, no account", font, DIM)):
+for y, text, f, c in ((110, "Your agents can work 24/7.", big, FG), (155, "They can't rewrite their own orders.", big, GOLD), (235, "ruleseal: free, local, no account", font, DIM)):
     d.text(((W - d.textlength(text, font=f)) / 2, y), text, font=f, fill=c)
 frames.append(end); times.append(2600)
 frames[0].save(OUT, save_all=True, append_images=frames[1:], duration=times, loop=0)

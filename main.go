@@ -384,13 +384,24 @@ func cmdApprove(root, reason string, ids []string) error {
 	if err != nil {
 		return err
 	}
+	// Held only while reading. A person may take an hour to answer, and agents
+	// must not wait for that.
+	release, err := holdQueue(root)
+	if err != nil {
+		return err
+	}
 	all, after, used, err := toApprove(root, t, s, fs, ids)
+	release()
 	if err != nil {
 		return err
 	}
 	if err := signChanges(root, after, s, all, reason, ""); err != nil {
 		return err
 	}
+	if release, err = holdQueue(root); err != nil {
+		return err
+	}
+	defer release()
 	dir, err := queueDir(root)
 	if err != nil {
 		return err
@@ -470,16 +481,38 @@ func signChanges(root string, t *Tree, s *State, fs []Finding, reason, note stri
 	if err != nil {
 		return err
 	}
+	// Nobody may put the old rules back between signing and changing the folder.
+	release, err := holdQueue(root)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Sign the text that was shown, held in memory, not whatever is on disk now.
 	if _, err := approveAll(root, s.Config, fs, reason, signer); err != nil {
 		return err
 	}
-	// What came from the queue is not in the folder yet.
+	folder, err := diskTree(root)
+	if err != nil {
+		return err
+	}
 	for _, f := range fs {
-		if t.files[f.Path].mem != nil || f.Now.Kind == kindDeleted {
-			if err := writeContent(root, f.Path, f.Now); err != nil {
-				return err
+		// The folder has the approved text already, unless it came from the
+		// queue or an agent put the old rules back while the person was reading.
+		now, err := folder.Content(f.Path)
+		if err != nil {
+			return err
+		}
+		if same(now, f.Now) || t.files[f.Path].mem == nil && f.Now.Kind != kindDeleted && !s.isCurrent(f.Path, now) {
+			continue
+		}
+		keep := func(c Content) error {
+			if s.isCurrent(f.Path, c) {
+				return nil
 			}
+			return enqueue(root, folder, s, Finding{Path: f.Path, Now: c, Old: s.Heads[f.Path]}, false)
+		}
+		if err := replace(root, f.Path, f.Now, f.Now, keep); err != nil {
+			return err
 		}
 	}
 	fmt.Fprintf(c.out, "Approved %s.\nNow commit it:\n  git add %s\n", count(len(fs), "file"), quoteList(fs))

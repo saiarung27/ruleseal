@@ -201,9 +201,15 @@ func (t *Tree) raw(p string) ([]byte, bool, error) {
 	full := filepath.Join(t.root, filepath.FromSlash(p))
 	if f.symlink {
 		s, err := os.Readlink(full)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
 		return []byte(filepath.ToSlash(s)), err == nil, err
 	}
 	b, err := readSmall(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil // another program removed it just now
+	}
 	return b, err == nil, err
 }
 

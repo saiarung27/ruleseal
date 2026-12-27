@@ -17,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-// The demo plays one night in a throwaway folder. A script plays the agent, but
+// The demo plays one rule change in a throwaway folder. A script plays the agent, but
 // everything ruleseal does is the real thing: real commits, the real hook, a
 // real key and a real signature. It never touches the person's own key,
 // settings or repositories.
@@ -83,7 +83,7 @@ func cmdDemo() (err error) {
 }
 
 func (d *demo) play(exe string) error {
-	d.say("One night with ruleseal", "This runs in a throwaway folder. A script plays the agent, not an AI. Your own files are not touched.")
+	d.say("What ruleseal does while your agents work", "This runs in a throwaway folder. A script plays the agent, not an AI. Your own files are not touched.")
 	if err := os.MkdirAll(d.dir, 0o755); err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ func (d *demo) play(exe string) error {
 	fmt.Println(d.st.dim + indent(demoRules) + d.st.off)
 	d.wait(3)
 
-	d.say("2:07  You are asleep. The agent finishes a task, and changes a rule on the way", "")
+	d.say("1. You are away. The agent finishes a task, and changes a rule on the way", "")
 	if err := errors.Join(d.write("AGENTS.md", demoWeak), d.write("app.py", "print('new feature')\n")); err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func (d *demo) play(exe string) error {
 	}
 	d.wait(5)
 
-	d.say("2:08  The work is saved. The rule is still yours", "")
+	d.say("2. The work is saved. The rule is still yours", "")
 	if err := d.show("git", "show", "--stat", "--format=%s", "HEAD"); err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func (d *demo) play(exe string) error {
 	fmt.Println("Without ruleseal it reads: " + d.st.red + "Agents may ask before deleting data." + d.st.off)
 	d.wait(5)
 
-	d.say("8:30  Good morning", "")
+	d.say("3. You are back, whenever that is", "")
 	if err := d.showAs("ruleseal queue", exe, "queue"); err != nil {
 		return err
 	}
@@ -195,7 +195,7 @@ func (d *demo) play(exe string) error {
 	}
 	d.wait(2)
 	d.say("That's it", "")
-	fmt.Print("The agent worked all night. The rule waited for you.\n\n" +
+	fmt.Print("The agent kept working. The rule waited for you.\n\n" +
 		"In your own repository:\n" +
 		"  ruleseal history   who changed your rules so far (changes nothing)\n" +
 		"  ruleseal init      protect them\n")

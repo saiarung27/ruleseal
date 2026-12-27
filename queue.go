@@ -62,6 +62,8 @@ func (s *State) approvedNow(t *Tree, p string) (Content, bool, error) {
 // to the approved text after each edit, so two edits are two separate changes:
 // they are combined, or kept side by side if they clash. With draft set, the
 // file stays as it is in the folder, so f already includes what came before.
+//
+// The caller holds the queue.
 func enqueue(root string, t *Tree, s *State, f Finding, draft bool) error {
 	dir, err := queueDir(root)
 	if err != nil {
@@ -110,7 +112,9 @@ func enqueue(root string, t *Tree, s *State, f Finding, draft bool) error {
 		return err
 	}
 	if replaces != "" && replaces != w.id {
-		return os.Remove(filepath.Join(dir, replaces+".json"))
+		if err := os.Remove(filepath.Join(dir, replaces+".json")); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
@@ -137,6 +141,9 @@ func waiting(root string, t *Tree, s *State) (out []Waiting, bad []string, err e
 		}
 		name := filepath.Join(dir, n.Name())
 		w, err := readWaiting(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // an agent just combined it with a newer one
+		}
 		if err != nil || !(isRuleName(w.Path) || len(s.Heads[w.Path]) > 0) || !isSafePath(root, w.Path) {
 			bad = append(bad, name+" is not a suggestion ruleseal made; delete it")
 			continue
@@ -224,6 +231,11 @@ func (w Waiting) asFinding(s *State) Finding {
 // be trusted, it changes nothing and says so.
 // With only set, it is limited to those files.
 func putBack(root string, only map[string]bool) (done []Finding, left []Finding, err error) {
+	release, err := holdQueue(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	t, err := diskTree(root)
 	if err != nil {
 		return nil, nil, err
@@ -270,7 +282,12 @@ func putBack(root string, only map[string]bool) (done []Finding, left []Finding,
 				}
 			}
 		}
-		if err := writeContent(root, f.Path, to); err != nil {
+		late := func(c Content) error {
+			more := f
+			more.Now = c
+			return enqueue(root, t, s, more, false)
+		}
+		if err := replace(root, f.Path, f.Now, to, late); err != nil {
 			return done, left, err
 		}
 		done = append(done, f)
@@ -278,27 +295,16 @@ func putBack(root string, only map[string]bool) (done []Finding, left []Finding,
 	return done, left, nil
 }
 
-func writeContent(root, p string, c Content) error {
-	full := filepath.Join(root, filepath.FromSlash(p))
-	if c.Kind == kindFile {
-		mode := os.FileMode(0o644)
-		text := c.Text
-		if fi, err := os.Lstat(full); err == nil && fi.Mode().IsRegular() {
-			mode = fi.Mode().Perm()
-			// Keep Windows line endings if the file has them.
-			if was, err := readSmall(full); err == nil && bytes.Contains(was, []byte("\r\n")) {
-				text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
-			}
-		}
-		return writeAtomic(full, text, mode)
+// asOnDisk keeps the permissions and Windows line endings the file has now.
+func asOnDisk(full string, text []byte) ([]byte, os.FileMode) {
+	fi, err := os.Lstat(full)
+	if err != nil || !fi.Mode().IsRegular() {
+		return text, 0o644
 	}
-	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if was, err := readSmall(full); err == nil && bytes.Contains(was, []byte("\r\n")) {
+		text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
 	}
-	if c.Kind == kindSymlink {
-		return os.Symlink(filepath.FromSlash(string(c.Text)), full)
-	}
-	return nil
+	return text, fi.Mode().Perm()
 }
 
 func (w Waiting) content() Content { return Content{Kind: w.Kind, Text: w.Text} }
@@ -423,6 +429,11 @@ func park(root string, t *Tree, s *State, fs []Finding) (r Parked, err error) {
 			return r, nil
 		}
 	}
+	release, err := holdQueue(root)
+	if err != nil {
+		return r, err
+	}
+	defer release()
 	copies := append(slices.Clone(r.out), r.repaired...) // the same text twice is kept once
 	for _, f := range r.repaired {
 		if !slices.ContainsFunc(r.out, func(o Finding) bool { return o.Path == f.Path }) {
@@ -437,12 +448,18 @@ func park(root string, t *Tree, s *State, fs []Finding) (r Parked, err error) {
 			return r, err
 		}
 	}
-	c := gitCommand(root, "update-index", "-z", "--index-info")
-	c.Stdin = strings.NewReader(index.String())
-	if out, err := c.CombinedOutput(); err != nil {
-		return r, fmt.Errorf("cannot leave the rule change out of this commit: %s", out)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		c := gitCommand(root, "update-index", "-z", "--index-info")
+		c.Stdin = strings.NewReader(index.String())
+		out, err := c.CombinedOutput()
+		if err == nil {
+			return r, nil
+		}
+		// Another agent's git command in this folder can be in the way for a moment.
+		if !bytes.Contains(out, []byte(".lock")) || time.Now().After(end) {
+			return r, fmt.Errorf("cannot leave the rule change out of this commit: %s", out)
+		}
 	}
-	return r, nil
 }
 
 // approvedBlob stores the approved version of f in git, ready to be committed.
@@ -664,6 +681,13 @@ func firmWords(t *Tree, s *State, f Finding) string {
 }
 
 func cmdQueue(root string, args []string) error {
+	if len(args) > 0 { // reading alone changes nothing and never waits
+		release, err := holdQueue(root)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	t, s, fs, err := diskFindings(root)
 	if err != nil {
 		return err
@@ -687,7 +711,7 @@ func cmdQueue(root string, args []string) error {
 		fmt.Printf("Dropped the suggestion for %s.\n", visible(w.Path))
 		return os.Remove(filepath.Join(dir, w.id+".json"))
 	}
-	// This is what a person reads in the morning, so it must never say that all
+	// A person relies on this, so it must never say that all
 	// is well when it is not.
 	base, err := headState(root)
 	if err != nil {
@@ -861,7 +885,10 @@ func (w Waiting) take(root string, t *Tree, s *State) error {
 	if !s.isCurrent(w.Path, now) && now.Hash() != w.content().Hash() {
 		return fmt.Errorf("%s has other changes in this folder that nobody approved. Approve or undo those first, so they are not lost", visible(w.Path))
 	}
-	if err := writeContent(root, w.Path, w.content()); err != nil {
+	late := func(Content) error {
+		return fmt.Errorf("%s was changed in this folder just now, so it was left alone. Try again", visible(w.Path))
+	}
+	if err := replace(root, w.Path, now, w.content(), late); err != nil {
 		return err
 	}
 	// It is in the folder now, to be edited. A second copy in the queue would

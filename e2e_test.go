@@ -146,6 +146,9 @@ func (r *repo) read(p string) string {
 	return string(b)
 }
 
+// whileReading, if set, happens just before the person answers.
+var whileReading func()
+
 // terminal runs the program on a real terminal and types an answer each time a
 // prompt (a line ending in ": " or "? ") appears.
 func (r *repo) terminal(answers []string, args ...string) (string, int) {
@@ -171,6 +174,9 @@ func (r *repo) terminal(answers []string, args ...string) (string, int) {
 				a, answers = answers[0]+"\n", answers[1:]
 			}
 			time.Sleep(30 * time.Millisecond)
+			if whileReading != nil {
+				whileReading()
+			}
 			io.WriteString(f, a)
 		}
 		if err != nil {

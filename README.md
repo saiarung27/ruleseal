@@ -1,27 +1,27 @@
 # ruleseal
 
-![A night with ruleseal: the work lands, the rule change waits](demo/demo.gif)
+![ruleseal at work: the commit lands, the rule change waits](demo/demo.gif)
 
-**Your agent can work all night. It can't rewrite its own orders while you sleep.**
+**Your agents can work 24/7. They can't rewrite their own orders.**
 
 Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change for you to read when you have time.
 
 ```text
-2:07  $ git commit -m 'add app, tidy up docs'
-      PARKED: a rule change was left out of this commit and is waiting for a person.
-        - AGENTS.md: changed since it was approved; removes MUST
-      Everything else is in this commit.
-      AGENTS.md in this folder is the approved version again. Your text is safe in the queue.
+agent $ git commit -m 'add app, tidy up docs'
+        PARKED: a rule change was left out of this commit and is waiting for a person.
+          - AGENTS.md: changed since it was approved; removes MUST
+        Everything else is in this commit.
+        AGENTS.md in this folder is the approved version again. Your text is safe in the queue.
 
-8:30  $ ruleseal queue
-      1 rule change is waiting for you.
-        - Agents MUST ask before deleting data.
-        + Agents may ask before deleting data.
+  you $ ruleseal queue
+        1 rule change is waiting for you.
+          - Agents MUST ask before deleting data.
+          + Agents may ask before deleting data.
 ```
 
 Say yes with one passphrase, or throw it away.
 
-**See it for yourself in under a minute:** `ruleseal demo` plays this night in a throwaway folder. It needs no setup, key or AI account, and doesn't touch your files.
+**See it for yourself in under a minute:** `ruleseal demo` plays this in a throwaway folder. It needs no setup, key or AI account, and doesn't touch your files.
 
 ## Who changed your rules so far?
 
@@ -42,6 +42,7 @@ It can go wrong, too. One author's agent [wrote six rules in its user's name](ht
 
 - **It doesn't stop your work.** A commit goes through without the rule change. Only a merge that would bring in an unapproved rule stops, because leaving it out there would lose it.
 - **It doesn't lose text.** Before it puts an approved rule file back, it saves the edit in the queue. It never changes your code.
+- **Many agents can work at once.** They can commit around the clock, each in its own worktree or several in one folder. Their suggestions all end up in one queue, and none is lost.
 - **It respects your hooks.** They keep running, and `ruleseal uninstall` puts them back as they were.
 - **You don't have to trust its signatures.** They are standard OpenSSH, so `ssh-keygen -Y verify` can check them.
 - **It is free and local.** No account, no server, no AI, no network calls. A test watches for network use.
@@ -121,7 +122,7 @@ More answers are in the [FAQ](FAQ.md), including how this differs from GPG-signe
 
 ## Test it
 
-`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `ruleseal demo` plays the night above.
+`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `ruleseal demo` plays the example above.
 
 ## License
 

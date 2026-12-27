@@ -1,0 +1,163 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// holdQueue waits for its turn to change the queue or the rule files in a
+// folder. Many agents can work at once, in worktrees or even in one folder.
+func holdQueue(root string) (release func(), err error) {
+	dir, err := workDir(root)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		// Some network disks have no locks. Work goes on there without one.
+		if busy, _ := tryLock(f); !busy {
+			return func() { f.Close() }, nil
+		}
+		if time.Now().After(end) {
+			f.Close()
+			return nil, errors.New("another ruleseal has been working in this repository for a minute; try again, or end it")
+		}
+	}
+}
+
+// workDir is inside .git, so an agent running "git add" never sees what is in it.
+func workDir(root string) (string, error) {
+	common, err := pinKey(root)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(common, "ruleseal")
+	return dir, os.MkdirAll(dir, 0o755)
+}
+
+// contentAt reads one file from disk, whatever it is now.
+func contentAt(full string) (Content, error) {
+	fi, err := os.Lstat(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return Content{Kind: kindDeleted}, nil
+	}
+	if err != nil {
+		return Content{}, err
+	}
+	t := &Tree{root: filepath.Dir(full), disk: true, files: map[string]treeFile{
+		filepath.Base(full): {symlink: fi.Mode()&os.ModeSymlink != 0}}}
+	return t.Content(filepath.Base(full))
+}
+
+func same(a, b Content) bool { return a.Kind == b.Kind && a.Hash() == b.Hash() }
+
+// replace puts text into a rule file that held seen when it was last read. An
+// agent may save the file at this very moment. So the old file is moved aside
+// rather than overwritten, and if it holds something else by now, save gets it.
+func replace(root, p string, seen, to Content, save func(Content) error) error {
+	full := filepath.Join(root, filepath.FromSlash(p))
+	dir, err := workDir(root)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	var aside []string
+	// .git can be on another disk, where files cannot be moved in one step. On
+	// Windows a program that has the file open can be in the way for a moment.
+	for try := 0; ; try++ {
+		if aside, err = swap(dir, full, to); err == nil {
+			break
+		}
+		if dir != filepath.Dir(full) {
+			dir = filepath.Dir(full)
+			continue
+		}
+		if try > 20 {
+			return fmt.Errorf("cannot replace %s: %w", visible(p), err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, name := range aside {
+		old, err := contentAt(name)
+		if err == nil && !same(old, seen) && !same(old, to) {
+			time.Sleep(50 * time.Millisecond) // a program may be half way through writing it
+			if old, err = contentAt(name); err == nil {
+				err = save(old)
+			}
+		}
+		if err != nil {
+			return errors.Join(err, os.Rename(name, full))
+		}
+		if err := os.Remove(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// swap makes full hold the given text and returns where the old file is now.
+// When it fails, full is unchanged. New files are prepared in dir.
+func swap(dir, full string, to Content) (aside []string, err error) {
+	scratch, err := os.CreateTemp(dir, ".tmp-*") // makes the names below ours
+	if err != nil {
+		return nil, err
+	}
+	scratch.Close()
+	defer os.Remove(scratch.Name())
+	next := scratch.Name() + ".new"
+	defer os.Remove(next)
+	switch to.Kind {
+	case kindDeleted:
+	case kindSymlink:
+		err = os.Symlink(filepath.FromSlash(string(to.Text)), next)
+	default:
+		text, mode := asOnDisk(full, to.Text)
+		err = writeAtomic(next, text, mode)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if to.Kind != kindDeleted && exchange(next, full) == nil {
+		old := scratch.Name() + ".old"
+		return []string{old}, os.Rename(next, old)
+	}
+	// No such call here, or no old file. Move the old one away, then put the new
+	// one where nothing is. If an agent was faster, move its file away as well.
+	for n := 0; ; n++ {
+		old := fmt.Sprintf("%s.old%d", scratch.Name(), n)
+		if err = os.Rename(full, old); err == nil {
+			aside = append(aside, old)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if to.Kind == kindDeleted {
+			return aside, nil
+		}
+		if to.Kind == kindSymlink {
+			err = os.Symlink(filepath.FromSlash(string(to.Text)), full)
+		} else if err = os.Link(next, full); err != nil && !errors.Is(err, os.ErrExist) {
+			err = os.Rename(next, full) // this disk has no second names for files
+		}
+		if err == nil {
+			return aside, nil
+		}
+		if !errors.Is(err, os.ErrExist) || n > 100 {
+			break
+		}
+	}
+	if len(aside) == 0 {
+		return nil, err
+	}
+	if _, e := os.Lstat(full); errors.Is(e, os.ErrNotExist) && len(aside) == 1 {
+		return nil, errors.Join(err, os.Rename(aside[0], full))
+	}
+	return aside, nil // the newest text is in full; the caller saves the others
+}

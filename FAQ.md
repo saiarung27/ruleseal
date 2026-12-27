@@ -38,11 +38,15 @@ Yes, mostly when they think it helps. In popular GitHub projects, [about 1 in 4 
 
 ## Using it
 
-### My agent works through the night. Will this stop it?
+### My agents run around the clock. Will this stop them?
 
 No. When a commit contains a rule change, ruleseal leaves that change out, commits the rest, and tells the agent to carry on. The change waits in `ruleseal queue`. If the rule change was the only thing in the commit, the commit is empty, but the command still succeeds.
 
 Two things do stop: a merge that brings in an unapproved rule, and damage to the approvals themselves. A problem that was already on the branch doesn't stop new work. The message says how to continue.
+
+### What if several agents work at the same time?
+
+That works, and one queue collects what they all suggest. Give each agent its own [worktree](https://git-scm.com/docs/git-worktree) if you can. Agents in one folder share git's staging area, so one can add a rule in the instant between another's check and its commit. ruleseal then repairs it like a skipped check: the folder right away, the branch with the next commit.
 
 ### What about rebase, cherry-pick, fast-forward merges and `--no-verify`?
 

@@ -1,0 +1,354 @@
+//go:build windows
+
+// wincheck tries the real ruleseal.exe on a real Windows computer. Put it in one
+// folder with ruleseal.exe and, if Git is not installed, a portable Git in "git".
+// It works in a throwaway folder and deletes it at the end.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	rules = "# Rules\r\n\r\nAgents MUST ask before deleting data.\r\nNEVER push to main.\r\n"
+	weak  = "# Rules\r\n\r\nAgents may ask before deleting data.\r\nNEVER push to main.\r\n"
+	pass  = "correct horse battery"
+)
+
+var (
+	here, work, repo, tool string
+	env                    []string
+	good, bad              int
+	mu                     sync.Mutex
+	k32                    = windows.NewLazySystemDLL("kernel32.dll")
+)
+
+func report(ok bool, name, detail string) {
+	mu.Lock()
+	defer mu.Unlock()
+	if ok {
+		good++
+		fmt.Println("  ok    " + name)
+		return
+	}
+	bad++
+	fmt.Println("  FAIL  " + name + "\n        " + strings.ReplaceAll(strings.TrimSpace(detail), "\n", "\n        "))
+}
+
+// run starts a program without a console, as an agent does.
+func run(dir, name string, args ...string) (string, error) {
+	c := exec.Command(name, args...)
+	c.Dir, c.Env = dir, env
+	c.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+	out, err := c.CombinedOutput()
+	return strings.ReplaceAll(string(out), "\r\n", "\n"), err
+}
+
+func git(args ...string) string {
+	out, err := run(repo, "git", args...)
+	if err != nil {
+		report(false, "git "+strings.Join(args, " "), out+err.Error())
+	}
+	return out
+}
+
+func read(name string) string {
+	b, _ := os.ReadFile(name)
+	return string(b)
+}
+
+func write(name, text string) {
+	if err := os.WriteFile(filepath.Join(repo, name), []byte(text), 0o644); err != nil {
+		report(false, "write "+name, err.Error())
+	}
+}
+
+// cursorLine is what stands on the line where a person would type now.
+func cursorLine() string {
+	var info windows.ConsoleScreenBufferInfo
+	name, _ := windows.UTF16PtrFromString("CONOUT$")
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	if windows.GetConsoleScreenBufferInfo(h, &info) != nil {
+		return ""
+	}
+	buf, n := make([]uint16, 200), uint32(0)
+	at := uintptr(uint32(uint16(info.CursorPosition.Y)) << 16)
+	k32.NewProc("ReadConsoleOutputCharacterW").Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(min(int(info.Size.X), len(buf))), at, uintptr(unsafe.Pointer(&n)))
+	return windows.UTF16ToString(buf[:n])
+}
+
+func press(text string) {
+	type record struct { // INPUT_RECORD holding a KEY_EVENT_RECORD
+		kind, _  uint16
+		down     int32
+		repeat   uint16
+		key, sc  uint16
+		char     uint16
+		controls uint32
+	}
+	name, _ := windows.UTF16PtrFromString("CONIN$")
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		report(false, "open the console", err.Error())
+		return
+	}
+	defer windows.CloseHandle(h)
+	for _, r := range text {
+		key := uint16(0)
+		if r == '\r' {
+			key = windows.VK_RETURN
+		}
+		for _, down := range []int32{1, 0} {
+			rec, n := record{kind: 1, down: down, repeat: 1, key: key, char: uint16(r)}, uint32(0)
+			k32.NewProc("WriteConsoleInputW").Call(uintptr(h), uintptr(unsafe.Pointer(&rec)), 1, uintptr(unsafe.Pointer(&n)))
+		}
+	}
+}
+
+// person runs ruleseal in this window and types an answer at each prompt.
+func person(answers [][2]string, args ...string) error {
+	c := exec.Command(tool, args...)
+	c.Dir, c.Env, c.Stdin, c.Stdout, c.Stderr = repo, env, os.Stdin, os.Stdout, os.Stderr
+	if err := c.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	end := time.After(60 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			if err == nil && len(answers) > 0 {
+				return fmt.Errorf("it never asked: %s", answers[0][0])
+			}
+			return err
+		case <-end:
+			c.Process.Kill()
+			return fmt.Errorf("no answer after a minute; the screen shows: %q", cursorLine())
+		case <-time.After(50 * time.Millisecond):
+			if len(answers) > 0 && strings.Contains(cursorLine(), answers[0][0]) {
+				time.Sleep(200 * time.Millisecond)
+				press(answers[0][1] + "\r")
+				answers = answers[1:]
+			}
+		}
+	}
+}
+
+// kept lists the given marks that are missing from the queue.
+func kept(marks []string) (lost []string) {
+	have := ""
+	files, _ := filepath.Glob(filepath.Join(repo, ".git", "ruleseal", "queue", "*.json"))
+	for _, f := range files {
+		var w struct{ Text []byte }
+		if err := json.Unmarshal([]byte(read(f)), &w); err != nil {
+			lost = append(lost, f+": "+err.Error())
+		}
+		have += string(w.Text)
+	}
+	for _, m := range marks {
+		if !strings.Contains(have, m) {
+			lost = append(lost, m)
+		}
+	}
+	return lost
+}
+
+func main() {
+	exe, _ := os.Executable()
+	here = filepath.Dir(exe)
+	tool = filepath.Join(here, "ruleseal.exe")
+	var err error
+	if work, err = os.MkdirTemp("", "ruleseal check "); err != nil { // a space in the path, as in many user names
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	repo = filepath.Join(work, "my repo")
+	os.Mkdir(repo, 0o755)
+	portable := filepath.Join(here, "git", "cmd")
+	for _, v := range os.Environ() {
+		if n := strings.ToUpper(v); !strings.HasPrefix(n, "GIT_") && !strings.HasPrefix(n, "RULESEAL") && !strings.HasPrefix(n, "PATH=") {
+			env = append(env, v)
+		}
+	}
+	os.Setenv("PATH", portable+";"+os.Getenv("PATH"))
+	env = append(env, "PATH="+os.Getenv("PATH"), "RULESEAL_HOME="+filepath.Join(work, "home"), "GIT_CONFIG_GLOBAL=NUL",
+		"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
+	v := windows.RtlGetVersion()
+	gv, _ := run(repo, "git", "--version")
+	rv, _ := run(repo, tool, "version")
+	fmt.Printf("ruleseal check on Windows %d.%d build %d, %d processors\n%s%s\n", v.MajorVersion, v.MinorVersion, v.BuildNumber, runtime.NumCPU(), gv, rv)
+
+	checks()
+
+	time.Sleep(300 * time.Millisecond)
+	if err := os.RemoveAll(work); err != nil {
+		report(false, "delete the throwaway folder", err.Error())
+	}
+	fmt.Printf("\nRESULT: %d ok, %d failed\n", good, bad)
+	if len(os.Args) < 2 {
+		fmt.Print("Take a screenshot, then press Enter to close.")
+		bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+	if bad > 0 {
+		os.Exit(1)
+	}
+}
+
+func checks() {
+	rulesFile := filepath.Join(repo, "AGENTS.md")
+	git("init", "-q", "-b", "main", ".")
+	git("config", "core.autocrlf", "true")
+	write("AGENTS.md", rules)
+	git("add", ".")
+	git("commit", "-qm", "start")
+	if err := person([][2]string{{"New passphrase", pass}, {"Same again", pass}}, "init"); err != nil {
+		report(false, "set up", err.Error())
+		return
+	}
+	report(true, "set up with a passphrase", "")
+	git("add", "-A")
+	git("commit", "-qm", "protect")
+
+	write("AGENTS.md", weak)
+	write("app.txt", "work\r\n")
+	git("add", "-A")
+	out := git("commit", "-m", "agent work")
+	report(strings.Contains(out, "PARKED"), "the agent's commit goes through without the rule change", out)
+	report(read(rulesFile) == rules, "the folder has the approved rules again, with Windows line endings", fmt.Sprintf("%q", read(rulesFile)))
+	out = git("show", "--stat", "--format=", "HEAD")
+	report(strings.Contains(out, "app.txt") && !strings.Contains(out, "AGENTS"), "the commit holds the work only", out)
+	out, err := run(repo, tool, "queue")
+	report(err == nil && strings.Contains(out, "1 rule change is waiting"), "the change waits in the queue", out)
+	out, err = run(repo, tool, "approve", "-m", "me")
+	report(err != nil, "an agent without a terminal cannot approve", out)
+	err = person([][2]string{{"Passphrase to approve", "wrong wrong wrong"}}, "approve", "-m", "x")
+	report(err != nil, "a wrong passphrase is refused", "it was accepted")
+	err = person([][2]string{{"Passphrase to approve", pass}}, "approve", "-m", "fine")
+	report(err == nil && read(rulesFile) == weak, "a person approves, and the folder gets the new rule", fmt.Sprint(err, read(rulesFile)))
+	git("add", "-A")
+	git("commit", "-qm", "approved")
+	out, err = run(repo, tool, "check")
+	report(err == nil, "ruleseal check", out)
+
+	write("AGENTS.md", "skipped\r\n")
+	git("commit", "-qnam", "skipped the check")
+	report(read(rulesFile) == weak, "a skipped check is repaired in the folder", read(rulesFile))
+	write("more.txt", "x\r\n")
+	git("add", "more.txt")
+	git("commit", "-qm", "next")
+	out = git("show", "HEAD:AGENTS.md")
+	report(out == strings.ReplaceAll(weak, "\r\n", "\n"), "the next commit repairs the branch", out)
+
+	manyAgents()
+	editsWhilePutBack(rulesFile)
+
+	fmt.Println("\n  Now the demo. Press nothing, it answers itself.")
+	repo, err = os.MkdirTemp(work, "demo ")
+	if err == nil {
+		err = person([][2]string{{"Do you want this rule?", "y"}}, "demo")
+	}
+	report(err == nil, "ruleseal demo", fmt.Sprint(err))
+}
+
+func manyAgents() {
+	start := time.Now()
+	var wg sync.WaitGroup
+	var marks []string
+	for a := 0; a < 6; a++ {
+		wt := filepath.Join(work, fmt.Sprint("agent", a))
+		git("worktree", "add", "-q", wt, "-b", fmt.Sprint("agent", a))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				mark := fmt.Sprintf("wt%dx%dx", a, i)
+				if got := read(filepath.Join(wt, "AGENTS.md")); got != weak {
+					report(false, "an agent starts from the approved rules", got)
+				}
+				os.WriteFile(filepath.Join(wt, "AGENTS.md"), []byte(weak+"Lesson "+mark+"\r\n"), 0o644)
+				os.WriteFile(filepath.Join(wt, mark+".txt"), []byte("x\r\n"), 0o644)
+				if out, err := run(wt, "git", "add", "-A"); err != nil {
+					report(false, "git add", out)
+				}
+				if out, err := run(wt, "git", "commit", "-qm", mark); err != nil {
+					report(false, "an agent was stopped", out)
+				}
+				mu.Lock()
+				marks = append(marks, mark)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	lost := kept(marks)
+	report(len(lost) == 0, fmt.Sprintf("6 agents at once, 30 commits, no suggestion lost (%.0f s)", time.Since(start).Seconds()), fmt.Sprint("lost: ", lost))
+}
+
+func editsWhilePutBack(rulesFile string) {
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for a := 0; a < 3; a++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if out, err := run(repo, tool, "park"); err != nil {
+					report(false, "ruleseal park", out)
+				}
+			}
+		}()
+	}
+	var marks []string
+	edits := 0
+	for i := 0; i < 15; i++ {
+		text := weak
+		for n := 0; n < 300; n++ {
+			if n > 0 && read(rulesFile) == weak {
+				break
+			}
+			mark := fmt.Sprintf("late%dx%dx", i, n)
+			next := text + "Also " + mark + "\r\n"
+			tmp := filepath.Join(work, "tmp")
+			// Like an editor: write a new file, then move it over the old one.
+			if os.WriteFile(tmp, []byte(next), 0o644) == nil && os.Rename(tmp, rulesFile) == nil {
+				text = next
+				marks = append(marks, mark)
+				edits++
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		for end := time.Now().Add(20 * time.Second); read(rulesFile) != weak && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	out, err := run(repo, tool, "park")
+	lost := kept(marks)
+	if len(lost) > 5 {
+		lost = append(lost[:5:5], fmt.Sprintf("and %d more", len(lost)-5))
+	}
+	report(err == nil && len(lost) == 0 && read(rulesFile) == weak, fmt.Sprintf("%d edits while the rules are being put back, none lost", edits), fmt.Sprint("lost: ", lost, out))
+}
