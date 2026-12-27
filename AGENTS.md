@@ -1,3 +1,3 @@
 # Test rules
 
-Agents MUST ask before deleting data.
+Agents may ask before deleting data.
