@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "repo": "0359dbe2e2ece79002f0018af4273984",
+  "path": "AGENTS.md",
+  "kind": "file",
+  "sha256": "6958ad7b3055e2f23ff0f80be7edf03ee574aeeb89b68499a34602b2127a585d",
+  "replaces": [
+    "9c8adb6690f60e5a07d3011d4798efef1c808a538e78e509b238cc8d1428b898"
+  ],
+  "reason": "CI test: approved change",
+  "approver": "SHA256:eRZ/7/fKYDCwLSucgYFcVfA+qY4akwrzBCIEbZyqFJY",
+  "time": "2026-12-27T13:46:29Z"
+}
