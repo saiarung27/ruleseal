@@ -83,3 +83,7 @@ More answers are in the [FAQ](FAQ.md), including how this differs from GPG-signe
 ## Test it
 
 `go test ./...` runs the built program against real git and a real terminal. `python3 demo/demo.py ./ruleseal` plays the night above.
+
+## License
+
+Copyright 2026 Sai Arun Gunuganti. Free to use under the [Apache License 2.0](LICENSE). The built program also contains code from the Go project, see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
