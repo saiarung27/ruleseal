@@ -32,16 +32,16 @@ Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and t
 ## Quick start
 
 > [!NOTE]
-> The first release is on its way. Until it is out, build ruleseal with Go 1.26.12 or newer:
+> There is no release yet, so there is nothing to download. Until the first release is out, build ruleseal with Go 1.26.12 or newer:
 > `go install github.com/saiarung27/ruleseal/cmd/ruleseal@main`
 
-**Install** on macOS or Linux. This needs no sudo, and checks the download against its checksum:
+**Once the first release is out**, install on macOS or Linux. This needs no sudo, and checks the download against its checksum:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh | sh
 ```
 
-On Windows, download the program from the [release page](https://github.com/saiarung27/ruleseal/releases).
+On Windows, once the first release is out, download the program from the [release page](https://github.com/saiarung27/ruleseal/releases).
 
 **Look around** first. Neither command needs any setup or changes your files:
 
@@ -113,7 +113,7 @@ jobs:
     name: rules approved by a person
     runs-on: ubuntu-latest
     steps:
-      - uses: saiarung27/ruleseal@<full commit id of a release>
+      - uses: saiarung27/ruleseal@<full commit id you have reviewed>
         with:
           approver: ${{ vars.RULESEAL_APPROVER }}
 ```

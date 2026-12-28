@@ -18,12 +18,12 @@ One person maintains ruleseal. You should get a first answer within a week. We w
 
 ## Supported versions
 
-Only the newest release gets fixes.
+There is no release yet, so fixes land on the main branch. Once releases start, only the newest release gets fixes.
 
 ## How we protect the project
 
 - Every action our workflows use is pinned to one exact version, and workflows have read-only access unless a step needs more.
 - CodeQL and govulncheck run on every change and every day.
 - Random input is thrown at everything that reads files we don't trust.
-- Releases are built by GitHub from a tag, with signed proof of where they came from.
+- Releases will be built by GitHub from a tag, with signed proof of where they came from.
 - No independent person has reviewed the code yet. If you do that for a living, we would love to hear from you.
