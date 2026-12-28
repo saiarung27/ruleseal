@@ -97,7 +97,9 @@ ruleseal uninstall  remove the commit check
 
 ## Check pull requests
 
-An agent can skip the check on your computer, so the check on GitHub is the real gate. Save this as `.github/workflows/ruleseal.yml` and make it a required check:
+An agent can skip the check on your computer, so the check on GitHub is the real gate. It takes four steps.
+
+**1. Add the workflow.** Save this as `.github/workflows/ruleseal.yml`:
 
 ```yaml
 name: ruleseal
@@ -116,7 +118,19 @@ jobs:
           approver: ${{ vars.RULESEAL_APPROVER }}
 ```
 
-It fails if the merged result would contain rules nobody approved. Before you open the pull request that sets ruleseal up, run `ruleseal key` and save the fingerprint as a repository variable called `RULESEAL_APPROVER`. Otherwise anyone, or any agent, could set it up with their own key.
+**2. Say whose key counts.** Run `ruleseal key` and save the fingerprint as a repository variable called `RULESEAL_APPROVER`. Do this before you open the pull request that sets ruleseal up. Otherwise anyone, or any agent, could set it up with their own key.
+
+**3. In a public repository, allow it to run.** Since December 2026, GitHub [blocks this kind of trigger](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target) in public repositories until you allow it. It is dangerous in workflows that run code from a pull request. This one only reads the files.
+
+1. Open **Settings → Actions → Policies** and click **New policy**.
+2. Name it `ruleseal` and set **Enforcement** to **Active**. It starts as Disabled.
+3. Under **Target workflows**, choose **Add target → Include by pattern** and enter `.github/workflows/ruleseal.yml`.
+4. Tick **Restrict events**. This selects every event, so click **Deselect all**, and then add only `pull_request_target`.
+5. Click **Create**.
+
+**4. Make it required.** Protect your main branch and require the check called **rules approved by a person**.
+
+It fails if the merged result would contain rules nobody approved.
 
 On other systems, run `ruleseal check --base <base branch> --head <branch>`, with `--trust SHA256:...` for your fingerprint.
 

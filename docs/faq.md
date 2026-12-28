@@ -116,6 +116,10 @@ Your rules are plain files and don't depend on it. Remove it as described below.
 
 Run `ruleseal uninstall`, then delete the `.ruleseal` folder and commit. If you use the pull request check, turn that off first. Your rule files are not changed.
 
+### The check does not show up on my pull request. Why?
+
+In a public repository, GitHub blocks it until you allow it once. The run then says "startup failure" in the **Actions** tab. [Step 3 in the README](../README.md#check-pull-requests) shows how to allow it for this one workflow.
+
 ## Keys and safety
 
 ### Where is my key?
