@@ -37,19 +37,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-latest, go: go.mod }
-          - { name: "linux, newest Go", os: ubuntu-latest, go: stable }
+          - { name: linux, os: ubuntu-latest, go-file: go.mod }
+          - { name: "linux, newest Go", os: ubuntu-latest, go-version: stable }
           # Not macos-latest: in December 2026 GitHub often had no Apple silicon
           # machine free, and cancelled the job after 15 minutes.
-          - { name: macos, os: macos-26-intel, go: go.mod }
+          - { name: macos, os: macos-26-intel, go-file: go.mod }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - *checkout
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
-          go-version: ${{ matrix.go == 'go.mod' && '' || matrix.go }}
+          go-version-file: ${{ matrix.go-file }}
+          go-version: ${{ matrix.go-version }}
       # -count=1: without it Go may show an old result instead of running the tests.
       - run: go test -race -count=1 -timeout 40m ./...
       - run: go build -o ruleseal ./cmd/ruleseal && python3 docs/demo/demo.py ./ruleseal
