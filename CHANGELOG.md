@@ -10,5 +10,5 @@ The first release.
 - Leave an unapproved rule change out of a commit and keep it in a queue: `queue`, `park`
 - See who changed your rules so far, without any setup: `history`
 - See it work in a throwaway folder: `demo`
-- A GitHub Action that checks pull requests
+- A GitHub Action that checks pull requests. Public repositories have to allow it once, see the README
 - Programs for Linux, macOS and Windows
