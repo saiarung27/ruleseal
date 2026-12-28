@@ -233,6 +233,12 @@ func cmdCheck(root string, opts map[string]string) error {
 	if opts["--base"] == "" {
 		pin, pinned = pinProblem(root, s)
 	}
+	if !s.Setup && !base.Setup && opts["--base"] != "" && len(problems)+len(s.Problems) == 0 {
+		// The pull request check can be added before anyone runs init. Until
+		// then there is nothing to protect, and no reason to stop anybody.
+		fmt.Println("Nothing to check: ruleseal is not set up here yet, so no rules are protected. To start, run: ruleseal init")
+		return nil
+	}
 	if !s.Setup && !base.Setup && pin == "" {
 		return errors.New("not set up in this repository; run: ruleseal init")
 	}

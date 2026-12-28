@@ -1,0 +1,100 @@
+# Every check a change has to pass. It builds the pull request's own code, so it
+# gets no secrets and only read access.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, to notice new versions of Go and git
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Formatting, modules, vet and staticcheck on every system
+        run: scripts/lint.sh
+      - name: Workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest, go: go.mod }
+          - { name: "linux, newest Go", os: ubuntu-latest, go: stable }
+          # Not macos-latest: in December 2026 GitHub often had no Apple silicon
+          # machine free, and cancelled the job after 15 minutes.
+          - { name: macos, os: macos-26-intel, go: go.mod }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
+          go-version: ${{ matrix.go == 'go.mod' && '' || matrix.go }}
+      # -count=1: without it Go may show an old result instead of running the tests.
+      - run: go test -race -count=1 -timeout 40m ./...
+      - run: go build -o ruleseal ./cmd/ruleseal && python3 docs/demo/demo.py ./ruleseal
+
+  # The tests need a Unix terminal, so Windows has a check of its own.
+  windows:
+    name: test (windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *go
+      - run: go build -o ruleseal.exe ./cmd/ruleseal && go build -o wincheck.exe ./cmd/wincheck && ./wincheck.exe no-pause
+        shell: bash
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - run: scripts/fuzz.sh 30s
+
+  build:
+    name: release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - name: Two builds must give the same programs, byte for byte
+        run: |
+          scripts/release.sh v0.0.0 && cp dist/SHA256SUMS /tmp/first
+          go clean -cache && scripts/release.sh v0.0.0 && diff /tmp/first dist/SHA256SUMS
+
+  # The one check to require. It passes only if every job above passed.
+  passed:
+    name: all checks passed
+    if: always()
+    needs: [lint, test, windows, fuzz, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

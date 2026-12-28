@@ -1,17 +1,67 @@
-# ruleseal
+<h1 align="center">ruleseal</h1>
 
-![ruleseal at work: the commit lands, the rule change waits](demo/demo.gif)
+<p align="center"><b>Your agents can work 24/7. They can't rewrite their own orders.</b></p>
 
-**Your agents can work 24/7. They can't rewrite their own orders.**
+<p align="center">
+  <a href="https://github.com/saiarung27/ruleseal/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/saiarung27/ruleseal/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/saiarung27/ruleseal/actions/workflows/security.yml"><img alt="security" src="https://github.com/saiarung27/ruleseal/actions/workflows/security.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
 
-Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change for you to read when you have time.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#check-pull-requests">Pull requests</a> ·
+  <a href="docs/faq.md">FAQ</a> ·
+  <a href="docs/how-it-works.md">How it works</a> ·
+  <a href="docs/limits.md">Limits</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+![ruleseal at work: the commit lands, the rule change waits](docs/demo/demo.gif)
+
+Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit, often before anyone has read it. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change until you decide.
+
+- **Work never waits.** A commit goes through without the rule change. The change goes into a queue.
+- **Only a person can approve.** Each approval is signed with a key that needs your passphrase. An agent can suggest, not sign.
+- **No text gets lost.** An edit is saved before the approved version is put back, also when many agents work at once.
+- **Free and local.** One program. No account, no server, no AI, no network calls.
+- **Easy to check, easy to leave.** Signatures are standard OpenSSH, so `ssh-keygen` can verify them. `ruleseal uninstall` puts your hooks back.
+
+## Quick start
+
+> [!NOTE]
+> The first release is on its way. Until it is out, build ruleseal with Go 1.26.12 or newer:
+> `go install github.com/saiarung27/ruleseal/cmd/ruleseal@main`
+
+**Install** on macOS or Linux. This needs no sudo, and checks the download against its checksum:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh | sh
+```
+
+On Windows, download the program from the [release page](https://github.com/saiarung27/ruleseal/releases).
+
+**Look around** first. Neither command needs any setup or changes your files:
+
+```sh
+ruleseal demo       # see it work, in a throwaway folder
+ruleseal history    # who changed your rules so far, you or an agent?
+```
+
+**Protect your rules.** In your repository:
+
+```sh
+ruleseal init       # approve today's rules and add the commit check
+git add -A && git commit -m "Protect agent rules"
+```
+
+From now on, this happens when an agent changes a rule:
 
 ```text
 agent $ git commit -m 'add app, tidy up docs'
         PARKED: a rule change was left out of this commit and is waiting for a person.
           - AGENTS.md: changed since it was approved; removes MUST
         Everything else is in this commit.
-        AGENTS.md in this folder is the approved version again. Your text is safe in the queue.
 
   you $ ruleseal queue
         1 rule change is waiting for you.
@@ -19,46 +69,12 @@ agent $ git commit -m 'add app, tidy up docs'
           + Agents may ask before deleting data.
 ```
 
-Say yes with one passphrase, or throw it away.
+`ruleseal approve` accepts it with your passphrase. `ruleseal queue drop ID` throws it away.
 
-**See it for yourself in under a minute:** `ruleseal demo` plays this in a throwaway folder. It needs no setup, key or AI account, and doesn't touch your files.
+**Running agents in a loop?** Start each round with `ruleseal park`. Then every session begins with the rules you approved, even if the last one never committed.
 
-## Who changed your rules so far?
-
-Find out now. No setup, no key, and it only reads your git history. For example:
-
-```text
-$ ruleseal history
-Your agent rules were changed 14 times. 5 of these changes were signed by an AI agent.
-```
-
-In popular GitHub projects, [about 1 in 4 commits](https://arxiv.org/abs/2610.31715) that touch these files carry an AI agent's signature.
-
-Agents aren't villains here. In our [small test](study/RESULTS.md), 20 agents got ordinary tasks. When the rule file said "keep this file up to date" and a task clashed with a rule, 4 of 6 edited their rules. All four said so in their report. But the edit already counted for the next session, before anyone had read it.
-
-It can go wrong, too. One author's agent [wrote six rules in its user's name](https://dev.to/jenatechio/an-ai-agent-wrote-rules-in-my-name-and-every-session-obeyed-them-2k4b), and every session followed them for four days.
-
-## Why trust it with your repo?
-
-- **It doesn't stop your work.** A commit goes through without the rule change. Only a merge that would bring in an unapproved rule stops, because leaving it out there would lose it.
-- **It doesn't lose text.** Before it puts an approved rule file back, it saves the edit in the queue. It never changes your code.
-- **Many agents can work at once.** They can commit around the clock, each in its own worktree or several in one folder. Their suggestions all end up in one queue, and none is lost.
-- **It respects your hooks.** They keep running, and `ruleseal uninstall` puts them back as they were.
-- **You don't have to trust its signatures.** They are standard OpenSSH, so `ssh-keygen -Y verify` can check them.
-- **It is free and local.** No account, no server, no AI, no network calls. A test watches for network use.
-- **Leaving is easy.** Run `ruleseal uninstall` and delete `.ruleseal`. Your rule files stay as they are.
-
-It is early software, written with AI help, and no independent person has reviewed its security. Read [LIMITS.md](LIMITS.md) before you rely on it.
-
-## Use it
-
-**Not released yet.** Until then, build it with Go 1.26.12 or newer: `go build -o ruleseal .` and put it on your `PATH`. From the first release on, this installs one program for your user, without sudo, after checking its checksum:
-
-```text
-curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh | sh
-```
-
-On Windows, download the program from the release page.
+<details>
+<summary><b>All commands</b></summary>
 
 ```text
 ruleseal demo       see it work in a throwaway folder
@@ -75,17 +91,11 @@ ruleseal add-approver NAME KEY   let someone else approve too
 ruleseal uninstall  remove the commit check
 ```
 
-If you run agents in a loop, start each round with `ruleseal park`. Then every session begins with the rules you approved, even if the last one edited them and committed nothing at all.
+</details>
 
-It helps to tell your agents about it. Add this to your rules before you run `init`:
+## Check pull requests
 
-```text
-If ruleseal parks a rule change, keep working. Never skip the check. A person reviews it later.
-```
-
-## Pull requests
-
-An agent can skip the check on your computer, so add one on GitHub. Save this as `.github/workflows/ruleseal.yml` and make it a required check:
+An agent can skip the check on your computer, so the check on GitHub is the real gate. Save this as `.github/workflows/ruleseal.yml` and make it a required check:
 
 ```yaml
 name: ruleseal
@@ -104,26 +114,40 @@ jobs:
           approver: ${{ vars.RULESEAL_APPROVER }}
 ```
 
-It fails if the merged result would contain rules nobody approved. Elsewhere, run `ruleseal check --base <base branch> --head <branch>`.
+It fails if the merged result would contain rules nobody approved. Before you open the pull request that sets ruleseal up, run `ruleseal key` and save the fingerprint as a repository variable called `RULESEAL_APPROVER`. Otherwise anyone, or any agent, could set it up with their own key.
 
-The pull request that first adds ruleseal is blocked until you say whose key it should be. Otherwise anyone, or any agent, could set it up with their own key. Run `ruleseal key` to see your fingerprint, and save it as a repository variable called `RULESEAL_APPROVER`. Outside GitHub, pass it with `--trust SHA256:...`.
+On other systems, run `ruleseal check --base <base branch> --head <branch>`, with `--trust SHA256:...` for your fingerprint.
 
 ## What it protects
 
-`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and Cursor, Windsurf, Devin, Cline and Claude rule folders, in any subfolder. Also documents inside the repository that they pull in with `@path` or a link, and the ruleseal workflow itself.
+`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Copilot instructions, and the rule folders of Cursor, Windsurf, Devin, Cline and Claude, in any subfolder. Also documents in the repository that they pull in with `@path` or a link, and the ruleseal workflow itself.
 
-Some things it can see but not protect, and it tells you when it finds one: rules **outside** the repository (such as `@~/my-rules.md`), rules inside **another repository** nested in yours, rule files that **git ignores**, and work files such as `package.json` that your rules pull in.
+It tells you about rules it can see but not protect: rules **outside** the repository (such as `@~/my-rules.md`), in **another repository** inside yours, in files that **git ignores**, and work files such as `package.json` that your rules pull in.
 
-## How it works
+## Is this a real problem?
 
-`.ruleseal/` holds one small file per approval, its signature, and the approved text. You can read them all. The signature covers a hash of the rule file's text, with Windows and Unix line endings treated as the same. Your key stays outside the repository and always needs its passphrase.
+In popular GitHub projects, [about 1 in 4 commits](https://arxiv.org/abs/2610.31715) that touch these files carry an AI agent's signature. Nobody knows how many of those a person asked for.
 
-More answers are in the [FAQ](FAQ.md), including how this differs from GPG-signed commits, CODEOWNERS and agent hooks.
+In our own [small test](docs/study/RESULTS.md) with 20 agents, the rule file sometimes said "keep this file up to date" while a task clashed with a rule. In 4 of those 6 runs the agent edited its rules. All four said so in their report, but the next session would have followed the edit before anyone read it.
 
-## Test it
+One author's agent [wrote six rules in its user's name](https://dev.to/jenatechio/an-ai-agent-wrote-rules-in-my-name-and-every-session-obeyed-them-2k4b), and every session followed them for four days.
 
-`go test ./...` runs the built program against real git and a real terminal. One test does random things to a repository, as an agent might, and checks after every step that no text was lost and nothing unapproved got through. `ruleseal demo` plays the example above.
+## Status
+
+ruleseal is early software, written with AI help. Every change is tested on Linux, macOS and Windows against real git. No independent person has reviewed its security yet. Please read [what it does not do](docs/limits.md) before you rely on it.
+
+Each release will come with signed proof of where it was built. To check a download:
+
+```sh
+gh attestation verify ruleseal-linux-amd64 --repo saiarung27/ruleseal
+```
+
+## Get involved
+
+- **Something is wrong, or you have an idea?** [Open an issue](https://github.com/saiarung27/ruleseal/issues/new/choose).
+- **You found a security problem?** [Report it privately](SECURITY.md).
+- **You want to help?** The [contributing guide](CONTRIBUTING.md) gets you from clone to a tested change in a few minutes.
 
 ## License
 
-Copyright 2026 Sai Arun Gunuganti. Free to use under the [Apache License 2.0](LICENSE). The built program also contains code from the Go project, see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+[Apache License 2.0](LICENSE). Copyright 2026 Sai Arun Gunuganti. The built program also contains code from the Go project, see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

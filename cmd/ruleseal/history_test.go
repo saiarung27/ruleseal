@@ -21,6 +21,7 @@ func (r *repo) commitAs(author, msg string) {
 }
 
 func TestHistory(t *testing.T) {
+	t.Parallel()
 	const claude = "\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>"
 	r := empty(t)
 	if out := r.ok(bin, "history"); !strings.Contains(out, "No commit here") {

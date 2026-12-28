@@ -21,7 +21,7 @@ runs:
     - shell: bash
       env:
         SRC: ${{ github.action_path }}
-      run: cd "$SRC" && go build -trimpath -o "$RUNNER_TEMP/ruleseal" .
+      run: cd "$SRC" && go build -trimpath -o "$RUNNER_TEMP/ruleseal" ./cmd/ruleseal
     - name: Fetch both sides
       shell: bash
       env:

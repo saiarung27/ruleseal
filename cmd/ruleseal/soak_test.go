@@ -21,6 +21,10 @@ import (
 //
 // For a long run: RULESEAL_STEPS=2000 RULESEAL_SEED=1 go test -run LongRandom -timeout 0
 func TestLongRandomRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow; runs without -short")
+	}
+	t.Parallel()
 	steps, seeds := 40, []int64{1, 2, 3}
 	if n, err := strconv.Atoi(os.Getenv("RULESEAL_STEPS")); err == nil {
 		steps = n

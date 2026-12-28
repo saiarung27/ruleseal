@@ -144,7 +144,7 @@ Never. With it, the agent can approve anything.
 
 ### Can an agent get around it?
 
-It can skip the commit check with `git commit --no-verify`. The pull request check is there to catch that, but only if you make it a required check. Harmful software running under your account could also replace ruleseal or record what you type. [LIMITS.md](LIMITS.md) lists the ways around it that we know of.
+It can skip the commit check with `git commit --no-verify`. The pull request check is there to catch that, but only if you make it a required check. Harmful software running under your account could also replace ruleseal or record what you type. [The limits page](limits.md) lists the ways around it that we know of.
 
 ### Does it send anything anywhere?
 
@@ -164,4 +164,4 @@ Yes, AI helped write it. The tests are in the repo, so you can check for yoursel
 
 ### Is it ready for serious use?
 
-Not yet. It's an early version that has only been run on Linux. AI agents have audited it twice, and we fixed what they found or listed it in [LIMITS.md](LIMITS.md). No independent person has reviewed its security.
+Not on its own yet. It's an early version. It is tested on Linux, macOS and Windows, and AI agents have audited it. We fixed what they found or listed it in [the limits](limits.md). No independent person has reviewed its security.
