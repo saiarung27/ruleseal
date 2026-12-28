@@ -412,7 +412,9 @@ func TestInitChecksHooksBeforeWritingAnything(t *testing.T) {
 	r.write("AGENTS.md", rules)
 	r.write(".git/hooks/pre-commit", "#!/bin/sh\necho mine\n")
 	r.write(".git/hooks/pre-commit.before-ruleseal", "#!/bin/sh\necho older\n")
-	out, code := r.terminal([]string{pass, pass}, "init")
+	// No terminal: init refuses before any prompt, and a macOS PTY can lose
+	// the output of a process that exits quickly.
+	out, code := r.try(bin, "init")
 	if code == 0 || !strings.Contains(out, "already exists") {
 		t.Fatal(out)
 	}
