@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -38,6 +39,11 @@ func openConsole() (*console, error) {
 	}
 	no := errors.New("approving needs a person at a terminal")
 	if runtime.GOOS == "windows" {
+		// Apps give their agents a hidden console. Opening it works, but nobody
+		// could ever answer there. A person's console is also connected to us.
+		if !slices.ContainsFunc([]*os.File{os.Stdin, os.Stdout, os.Stderr}, func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }) {
+			return nil, no
+		}
 		in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
 		if err != nil {
 			return nil, no

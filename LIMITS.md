@@ -10,6 +10,7 @@
 - **Rebase, cherry-pick, fast-forward merges and `--no-verify` cannot be stopped,** because git doesn't offer a way. ruleseal repairs the folder right after them, but the branch keeps the unapproved rule until the next commit puts it right. Someone who switches off all hooks avoids that too.
 - **It does not work with GitHub merge queues.** There, GitHub runs the workflow as the pull request changed it, so the check could be switched off. A required check will simply never finish.
 - **It cannot stop a hostile program running as you.** Such a program could replace ruleseal, or record your passphrase as you type. The passphrase stops an agent that takes shortcuts, not malware.
+- **On Windows, approve in a console window** such as PowerShell or Windows Terminal. In a terminal that is not a real console, such as some setups of Git Bash, ruleseal thinks an agent is asking and refuses.
 - **Never type the passphrase into a chat.** An agent that has it can approve anything.
 - **It does not judge a change.** The "look closely" hint only counts words like MUST and NEVER and spots mixed alphabets. Read the change.
 - **It cannot protect rules outside the repository.** You approve the line that pulls them in, but the file itself can change later. ruleseal tells you when this happens. The same goes for rule files inside submodules and other nested repositories.
@@ -23,7 +24,7 @@
 ## Tested
 
 - **Linux:** real git, a real terminal, and next to the real pre-commit and Husky. A random run did 3,600 steps the way an agent might, over 24 repositories, and checked the result after each one.
-- **Windows:** the Windows program and Git for Windows have been run through setup, a parked change, approval and repair, with six agents at once as well, but under Wine on Linux and not on a Windows computer. `wincheck` repeats all of it on a real one.
+- **Windows:** the Windows program and Git for Windows have been run through setup, a parked change, approval and repair, with six agents at once as well, but under Wine on Linux and not on a Windows computer. `wincheck` repeats all of it on the Windows machines that run tests on GitHub, which has not happened yet.
 - **macOS:** it compiles, but it has not been run there.
 - **GitHub Actions:** every step of the action has been run on a computer, but not yet by GitHub.
 - **Many agents at once:** six working in their own worktrees and four committing in one folder, as scripts and on Linux.

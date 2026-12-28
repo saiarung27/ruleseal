@@ -2,11 +2,14 @@
 
 // wincheck tries the real ruleseal.exe on a real Windows computer. Put it in one
 // folder with ruleseal.exe and, if Git is not installed, a portable Git in "git".
-// It works in a throwaway folder and deletes it at the end.
+// It works in a throwaway folder and deletes it at the end. It is meant for the
+// Windows machines that GitHub runs tests on. It stops itself, and everything it
+// started, when windows pop up or after ten minutes.
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -47,13 +50,78 @@ func report(ok bool, name, detail string) {
 	fmt.Println("  FAIL  " + name + "\n        " + strings.ReplaceAll(strings.TrimSpace(detail), "\n", "\n        "))
 }
 
-// run starts a program without a console, as an agent does.
+// run starts a program the way apps start one for an agent: with one hidden
+// console, which everything it starts shares. With DETACHED_PROCESS each git
+// command would open a window of its own.
 func run(dir, name string, args ...string) (string, error) {
-	c := exec.Command(name, args...)
-	c.Dir, c.Env = dir, env
-	c.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+	return runWith(windows.CREATE_NO_WINDOW, dir, name, args...)
+}
+
+func runWith(flags uint32, dir, name string, args ...string) (string, error) {
+	ctx, stop := context.WithTimeout(context.Background(), 90*time.Second)
+	defer stop()
+	c := exec.CommandContext(ctx, name, args...)
+	c.Dir, c.Env, c.WaitDelay = dir, env, time.Second
+	c.SysProcAttr = &windows.SysProcAttr{CreationFlags: flags}
 	out, err := c.CombinedOutput()
+	if ctx.Err() != nil {
+		err = fmt.Errorf("it hung for 90 seconds")
+	}
 	return strings.ReplaceAll(string(out), "\r\n", "\n"), err
+}
+
+// guard makes sure this program can never get out of hand: when it ends, for
+// any reason, Windows ends everything it started.
+func guard() error {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return err
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return err
+	}
+	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+		return err
+	}
+	before := consoleWindows()
+	end := time.Now().Add(10 * time.Minute)
+	go func() {
+		for ; ; time.Sleep(50 * time.Millisecond) {
+			why := ""
+			if n := consoleWindows(); n > before {
+				why = fmt.Sprintf("%d new windows opened", n-before)
+			} else if time.Now().After(end) {
+				why = "it took more than ten minutes"
+			}
+			if why != "" {
+				fmt.Printf("\nSTOPPED: %s\n", why)
+				os.Exit(2)
+			}
+		}
+	}()
+	return nil
+}
+
+var counted int
+
+// windows.NewCallback can only be used a limited number of times, so just once.
+var countWindow = windows.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+	var name [64]uint16
+	_, _ = windows.GetClassName(h, &name[0], int32(len(name)))
+	c := windows.UTF16ToString(name[:])
+	if (c == "ConsoleWindowClass" || c == "CASCADIA_HOSTING_WINDOW_CLASS") && windows.IsWindowVisible(h) {
+		counted++
+	}
+	return 1
+})
+
+// consoleWindows counts the console windows a person can see.
+func consoleWindows() int {
+	counted = 0
+	_ = windows.EnumWindows(countWindow, nil)
+	return counted
 }
 
 func git(args ...string) string {
@@ -124,7 +192,17 @@ func press(text string) {
 // person runs ruleseal in this window and types an answer at each prompt.
 func person(answers [][2]string, args ...string) error {
 	c := exec.Command(tool, args...)
-	c.Dir, c.Env, c.Stdin, c.Stdout, c.Stderr = repo, env, os.Stdin, os.Stdout, os.Stderr
+	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	screen, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer screen.Close()
+	c.Dir, c.Env, c.Stdin, c.Stdout, c.Stderr = repo, env, in, screen, screen
 	if err := c.Start(); err != nil {
 		return err
 	}
@@ -174,7 +252,19 @@ func main() {
 	exe, _ := os.Executable()
 	here = filepath.Dir(exe)
 	tool = filepath.Join(here, "ruleseal.exe")
-	var err error
+	if _, err := os.Stat(tool); err != nil {
+		fmt.Println("ruleseal.exe is missing. If you opened this from inside a zip file, extract the whole zip first.")
+		os.Exit(1)
+	}
+	if h, _, _ := k32.NewProc("GetConsoleCP").Call(); h == 0 { // started without any console
+		k32.NewProc("AllocConsole").Call()
+		time.Sleep(time.Second)
+	}
+	err := guard()
+	if err != nil {
+		fmt.Println("cannot start safely:", err)
+		os.Exit(1)
+	}
 	if work, err = os.MkdirTemp("", "ruleseal check "); err != nil { // a space in the path, as in many user names
 		fmt.Println(err)
 		os.Exit(1)
@@ -237,7 +327,10 @@ func checks() {
 	out, err := run(repo, tool, "queue")
 	report(err == nil && strings.Contains(out, "1 rule change is waiting"), "the change waits in the queue", out)
 	out, err = run(repo, tool, "approve", "-m", "me")
-	report(err != nil, "an agent without a terminal cannot approve", out)
+	report(err != nil && strings.Contains(out, "person at a terminal"), "an agent cannot approve, and does not hang", fmt.Sprint(out, err))
+	out, err = runWith(windows.DETACHED_PROCESS, repo, tool, "check")
+	time.Sleep(200 * time.Millisecond) // the guard stops everything if this opened a window
+	report(err == nil, "no window opens when ruleseal has no console at all", out)
 	err = person([][2]string{{"Passphrase to approve", "wrong wrong wrong"}}, "approve", "-m", "x")
 	report(err != nil, "a wrong passphrase is refused", "it was accepted")
 	err = person([][2]string{{"Passphrase to approve", pass}}, "approve", "-m", "fine")

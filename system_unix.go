@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,3 +19,5 @@ func tryLock(f *os.File) (busy bool, err error) {
 
 // inUse is about Windows; elsewhere an open file can be read, moved and deleted.
 func inUse(error) bool { return false }
+
+func noWindow(*exec.Cmd) {}

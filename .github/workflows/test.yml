@@ -26,7 +26,7 @@ jobs:
       - run: GOOS=windows go build -o /dev/null .
       - run: go test -race -timeout 40m ./...
       - run: go build -o ruleseal . && python3 demo/demo.py ./ruleseal
-  # The tests need a Unix terminal, so on Windows this only shows that it starts.
+  # The tests need a Unix terminal, so Windows has a check of its own.
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -37,5 +37,5 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet . && go build -o ruleseal.exe . && ./ruleseal.exe version && ./ruleseal.exe uninstall
+      - run: go vet ./... && go build -o ruleseal.exe . && go build -o wincheck.exe ./wincheck && ./wincheck.exe no-pause
         shell: bash

@@ -31,6 +31,7 @@ func gitCommand(dir string, args ...string) *exec.Cmd {
 	c := exec.Command("git", args...)
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
+	noWindow(c)
 	return c
 }
 
