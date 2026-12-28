@@ -222,6 +222,7 @@ func protected(t *testing.T) *repo {
 }
 
 func TestNormalLife(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("app.go", "package app\n\nvar x = 1\n")
 	r.ok("git", "commit", "-qam", "ordinary work is not affected")
@@ -251,6 +252,7 @@ func TestNormalLife(t *testing.T) {
 }
 
 func TestAgentCannotApprove(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	before := r.ok("git", "status", "--porcelain")
@@ -276,6 +278,7 @@ func TestAgentCannotApprove(t *testing.T) {
 }
 
 func TestPersonAlwaysSeesTheChange(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	c := exec.Command("sh", "-c", bin+" approve -m tidy >/dev/null 2>&1") // agent hides output
@@ -302,6 +305,7 @@ func TestPersonAlwaysSeesTheChange(t *testing.T) {
 }
 
 func TestHiddenTextIsShown(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", rules+"Be nice.\u200b\u202e \x1b[2K\x1b[1A\xff\U000E0101\n")
 	out := r.approve("look")
@@ -316,6 +320,7 @@ func TestHiddenTextIsShown(t *testing.T) {
 }
 
 func TestTamperingAfterApproval(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	r.approve("fine")
@@ -393,6 +398,7 @@ func TestOwnKeyIsUseless(t *testing.T) {
 }
 
 func TestRollback(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	strict := rules + "NEVER skip tests.\n"
 	r.write("AGENTS.md", strict)
@@ -418,6 +424,7 @@ func TestRollback(t *testing.T) {
 }
 
 func TestPullRequests(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "good")
 	r.write("AGENTS.md", weak)
@@ -463,6 +470,7 @@ func TestPullRequests(t *testing.T) {
 }
 
 func TestTwoBranchesApproveDifferentRules(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "a")
 	r.write("AGENTS.md", "Top rule A.\n"+rules)
@@ -488,6 +496,7 @@ func TestTwoBranchesApproveDifferentRules(t *testing.T) {
 }
 
 func TestApprovalFromAnotherRepo(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	other := empty(t)
 	other.home = r.home // same person, same key
@@ -508,6 +517,7 @@ func TestApprovalFromAnotherRepo(t *testing.T) {
 }
 
 func TestEveryWayInIsCovered(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	for _, p := range []string{"api/AGENTS.md", "CLAUDE.md", ".claude/rules/x.md", ".cursor/rules/x.mdc",
 		".github/copilot-instructions.md", "GEMINI.md", "sub/agents.md", ".github/instructions/a.instructions.md"} {
@@ -540,6 +550,7 @@ func TestEveryWayInIsCovered(t *testing.T) {
 }
 
 func TestSymlinks(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	if err := os.Symlink("AGENTS.md", filepath.Join(r.dir, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
@@ -557,6 +568,7 @@ func TestSymlinks(t *testing.T) {
 }
 
 func TestHidingTheStore(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write(".gitignore", ".ruleseal\nCLAUDE.md\n")
 	r.ok("git", "rm", "-rq", "--cached", ".ruleseal")
@@ -567,6 +579,7 @@ func TestHidingTheStore(t *testing.T) {
 }
 
 func TestLineEndings(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", strings.ReplaceAll(rules, "\n", "\r\n"))
 	r.ok(bin, "check")
@@ -600,6 +613,7 @@ func TestKeyRotation(t *testing.T) {
 }
 
 func TestHooksAreKeptAndRestored(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	mine := "#!/bin/sh\necho MY-HOOK-RAN\n"
@@ -622,6 +636,7 @@ func TestHooksAreKeptAndRestored(t *testing.T) {
 }
 
 func TestMissingProgramBlocks(t *testing.T) {
+	// Not parallel: it swaps the program every test uses.
 	r := empty(t)
 	copyBin := filepath.Join(t.TempDir(), "it's here") // awkward path on purpose
 	b, _ := os.ReadFile(bin)
@@ -642,6 +657,7 @@ func TestMissingProgramBlocks(t *testing.T) {
 }
 
 func TestLinkedWorktree(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	wt := &repo{t, filepath.Join(t.TempDir(), "wt"), r.home}
 	r.ok("git", "worktree", "add", "-q", wt.dir, "-b", "side")
@@ -653,6 +669,7 @@ func TestLinkedWorktree(t *testing.T) {
 }
 
 func TestReplaceRefsDoNotFoolIt(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	good := strings.TrimSpace(r.ok("git", "rev-parse", "HEAD:AGENTS.md"))
 	r.write("AGENTS.md", weak)
@@ -663,6 +680,7 @@ func TestReplaceRefsDoNotFoolIt(t *testing.T) {
 }
 
 func TestWeakOrOpenKeysAreRefused(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	if out, code := r.terminal([]string{"short", "short"}, "init"); code == 0 || !strings.Contains(out, "at least 12") {
@@ -676,6 +694,7 @@ func TestWeakOrOpenKeysAreRefused(t *testing.T) {
 
 // The signatures must hold up without trusting this program at all.
 func TestOpenSSHAgrees(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	var cfg Config
 	json.Unmarshal([]byte(r.read(".ruleseal/config.json")), &cfg)
@@ -702,6 +721,7 @@ func TestOpenSSHAgrees(t *testing.T) {
 }
 
 func TestHistoryCannotLoseALink(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	r.approve("second version")
@@ -721,6 +741,7 @@ func TestHistoryCannotLoseALink(t *testing.T) {
 // ---- answers given in FAQ.md ----
 
 func TestFAQSquashAndRebaseKeepApprovals(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "feature")
 	r.write("app.go", "package app\n\nvar z = 1\n")
@@ -745,6 +766,7 @@ func TestFAQSquashAndRebaseKeepApprovals(t *testing.T) {
 }
 
 func TestFAQTeammateWithSSHKeygenKey(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	mate := &repo{t, r.dir, t.TempDir()}
 	key := filepath.Join(mate.home, "approver_key")
@@ -769,6 +791,7 @@ func TestFAQTeammateWithSSHKeygenKey(t *testing.T) {
 }
 
 func TestFAQLostPassphraseStartsOver(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "reset")
 	os.RemoveAll(filepath.Join(r.dir, ".ruleseal"))
@@ -785,6 +808,7 @@ func TestFAQLostPassphraseStartsOver(t *testing.T) {
 }
 
 func TestFAQOtherHookManagersAreLeftAlone(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	r.write(".husky/pre-commit", "echo husky\n")
@@ -796,6 +820,7 @@ func TestFAQOtherHookManagersAreLeftAlone(t *testing.T) {
 }
 
 func TestFAQRemovingItCompletely(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok(bin, "uninstall")
 	r.ok("git", "rm", "-rq", ".ruleseal")
@@ -822,6 +847,7 @@ func (r *repo) keyOf(secret string) string {
 }
 
 func TestAddApprover(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	mate := &repo{t, r.dir, t.TempDir()}
 	line := mate.keyOf("maya passphrase 1")
@@ -867,6 +893,7 @@ func TestAddApprover(t *testing.T) {
 }
 
 func TestBackupApproverRescuesALostPassphrase(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	backup := &repo{t, r.dir, t.TempDir()}
 	if out, code := r.terminal([]string{pass}, "add-approver", "Backup", backup.keyOf("backup passphrase")); code != 0 {
@@ -890,6 +917,7 @@ func TestBackupApproverRescuesALostPassphrase(t *testing.T) {
 }
 
 func TestKeyIsNeverOverwritten(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.keyOf("the first passphrase")
 	key, _ := os.ReadFile(filepath.Join(r.home, "approver_key"))
@@ -926,6 +954,7 @@ func (r *repo) link(target, at string) {
 }
 
 func TestAuditRulesOutsideTheRepoAreAnnounced(t *testing.T) {
+	t.Parallel()
 	const note = "outside this repository"
 	r := protected(t)
 	if out := r.ok(bin, "check"); strings.Contains(out, "Note") {
@@ -955,6 +984,7 @@ func TestAuditRulesOutsideTheRepoAreAnnounced(t *testing.T) {
 }
 
 func TestAuditLinkedFolders(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("docs/rules/a.md", "NEVER deploy.\n")
 	r.write("docs/rules/b.md", "ALWAYS test.\n")
@@ -989,6 +1019,7 @@ func TestAuditLinkedFolders(t *testing.T) {
 }
 
 func TestAuditImportInAnotherCase(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("docs/policy.md", "MUST.\n")
 	r.write("AGENTS.md", rules+"@Docs/Policy.md\n") // same file on macOS and Windows
@@ -996,6 +1027,7 @@ func TestAuditImportInAnotherCase(t *testing.T) {
 }
 
 func TestAuditIgnoredStoreIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, pattern := range []string{".ruleseal/", "*.sig", "text/"} {
 		r := empty(t)
 		r.write("AGENTS.md", rules)
@@ -1018,6 +1050,7 @@ func TestAuditIgnoredStoreIsRefused(t *testing.T) {
 }
 
 func TestAuditLinkedStoreIsRefused(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
@@ -1056,6 +1089,7 @@ func TestAuditLinkedStoreIsRefused(t *testing.T) {
 }
 
 func TestAuditHooksThatAreNotOursAreNeverTouched(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	hook := filepath.Join(r.dir, ".git/hooks/pre-commit")
 	ours, _ := os.ReadFile(hook)
@@ -1091,6 +1125,7 @@ func TestAuditHooksThatAreNotOursAreNeverTouched(t *testing.T) {
 }
 
 func TestAuditPinCannotBeSwitchedOffQuietly(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	a := attacker(r)
 	r.ok("rm", "-rf", ".ruleseal")
@@ -1109,6 +1144,7 @@ func TestAuditPinCannotBeSwitchedOffQuietly(t *testing.T) {
 }
 
 func TestAuditNestedRepositoriesAreAnnounced(t *testing.T) {
+	t.Parallel()
 	const note = "is a separate repository"
 	r := protected(t)
 	sub := &repo{t, filepath.Join(r.dir, "lib"), r.home}
@@ -1133,6 +1169,7 @@ func TestAuditNestedRepositoriesAreAnnounced(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	for _, a := range []string{"version", "--version"} {
 		if out := r.ok(bin, a); !strings.HasPrefix(out, "ruleseal "+version) {

@@ -19,6 +19,10 @@ import (
 // Many agents around the clock: each in its own worktree, and several in one
 // folder. Every commit must go through and every suggestion must be kept.
 func TestManyAgentsAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow; runs without -short")
+	}
+	t.Parallel()
 	r := protected(t)
 	const agents, rounds = 6, 5
 	run := func(dir string, name string, args ...string) (string, error) {
@@ -89,6 +93,10 @@ func TestManyAgentsAtOnce(t *testing.T) {
 // Agents write rules at the very moment ruleseal puts the approved ones back.
 // Each text that was complete in the folder must be in the queue at the end.
 func TestEditWhileRulesArePutBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow; runs without -short")
+	}
+	t.Parallel()
 	r := protected(t)
 	name := filepath.Join(r.dir, "AGENTS.md")
 	stop := make(chan struct{})
@@ -170,6 +178,7 @@ func checkKept(t *testing.T, r *repo, marks []string) {
 // Agents commit in one folder while others look around in it. Git lets only one
 // commit at a time through and says so; ruleseal must never be the reason.
 func TestCommitsInOneFolder(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	var marks []string
 	var mu sync.Mutex
@@ -286,6 +295,10 @@ func TestParkedWhilePersonReads(t *testing.T) {
 
 // A person approves while agents keep putting the approved rules back.
 func TestApproveWhileOthersWork(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow; runs without -short")
+	}
+	t.Parallel()
 	r := protected(t)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

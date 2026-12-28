@@ -18,6 +18,7 @@ import (
 // The demo promises not to touch anything of the person's. Run it in the worst
 // place: inside their protected repository, with settings that could leak in.
 func TestDemoTouchesNothing(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	tmp := t.TempDir()
 	userHome := t.TempDir()
@@ -101,6 +102,7 @@ func TestDemoTouchesNothing(t *testing.T) {
 
 // The demo's made-up person must stay in the demo.
 func TestDemoPersonCannotApproveElsewhere(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	for _, args := range [][]string{{"demo", "approve"}, {"demo", "--dir", r.dir}, {"approve", "--demo"}} {

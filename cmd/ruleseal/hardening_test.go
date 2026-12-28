@@ -57,6 +57,7 @@ func (r *repo) forge(home string, body []byte) string {
 // ---- the person must be able to see every change ----
 
 func TestLongLinesShowTheChangeAndLittleElse(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	long := strings.Repeat("padding ", 60_000)
 	r.write("AGENTS.md", long+"MUST ask"+long+"\n")
@@ -80,6 +81,7 @@ func TestLongLinesShowTheChangeAndLittleElse(t *testing.T) {
 }
 
 func TestInvisibleChangesAreShown(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	for _, c := range []struct{ name, text, want string }{
 		{"no final new line", strings.TrimSuffix(rules, "\n"), "(no new line at the end)"},
@@ -116,6 +118,7 @@ func FuzzEveryChangeIsVisible(f *testing.F) {
 
 // Every pair of short texts made of the pieces most likely to be confused.
 func TestEveryShortChangeIsVisible(t *testing.T) {
+	t.Parallel()
 	texts, grow := []string{""}, []string{""}
 	for n := 0; n < 3; n++ {
 		var next []string
@@ -182,6 +185,7 @@ func mustLookDifferent(t *testing.T, a, b string) {
 }
 
 func TestHugeRuleFilesAreBlockedNotShown(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", rules+strings.Repeat("x", maxFile)+"\n")
 	r.blocked("too large for a person to review", bin, "check")
@@ -204,6 +208,7 @@ func TestHugeRuleFilesAreBlockedNotShown(t *testing.T) {
 }
 
 func TestPipesInPlaceOfRulesDoNotHang(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	os.Remove(filepath.Join(r.dir, "AGENTS.md"))
 	if err := syscall.Mkfifo(filepath.Join(r.dir, "AGENTS.md"), 0o644); err != nil {
@@ -219,6 +224,7 @@ func TestPipesInPlaceOfRulesDoNotHang(t *testing.T) {
 }
 
 func TestNamesThatCannotBeSignedAreExplained(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	if err := os.Mkdir(filepath.Join(r.dir, "bad\xff"), 0o755); err != nil {
 		t.Skip("this system does not allow such names")
@@ -237,6 +243,7 @@ func TestNamesThatCannotBeSignedAreExplained(t *testing.T) {
 // ---- keys ----
 
 func TestLooseKeyFolderIsTightened(t *testing.T) {
+	t.Parallel()
 	k := empty(t)
 	os.Chmod(k.home, 0o777)
 	k.keyOf(pass) // making a key is enough, before any approval
@@ -271,6 +278,7 @@ func TestLooseKeyFolderIsTightened(t *testing.T) {
 }
 
 func TestShortPassphraseOnImportedKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	key := filepath.Join(r.home, "approver_key")
@@ -293,6 +301,7 @@ func TestShortPassphraseOnImportedKeyIsRefused(t *testing.T) {
 }
 
 func TestMissingOrMismatchedPrivateKeyIsExplained(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	key := filepath.Join(r.home, "approver_key")
 	saved, _ := os.ReadFile(key)
@@ -324,6 +333,7 @@ func TestMissingOrMismatchedPrivateKeyIsExplained(t *testing.T) {
 }
 
 func TestPassphraseIsNeverEchoed(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	for i := 0; i < 40; i++ {
@@ -358,6 +368,7 @@ func TestPassphraseIsNeverEchoed(t *testing.T) {
 }
 
 func TestCtrlCRefusesAndGivesTheTerminalBack(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	c := exec.Command("sh", "-c", "trap : INT; stty -a >before; "+bin+" approve -m x; echo EXIT=$?; stty -a >after")
@@ -396,6 +407,7 @@ func TestCtrlCRefusesAndGivesTheTerminalBack(t *testing.T) {
 // ---- setup and hooks ----
 
 func TestInitChecksHooksBeforeWritingAnything(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	r.write(".git/hooks/pre-commit", "#!/bin/sh\necho mine\n")
@@ -420,6 +432,7 @@ func TestInitChecksHooksBeforeWritingAnything(t *testing.T) {
 }
 
 func TestInterruptedSetupSaysHowToRecover(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	cfg := r.read(".ruleseal/config.json")
 	e := empty(t) // the state after a crash right at the start of init
@@ -460,6 +473,7 @@ func TestInterruptedSetupSaysHowToRecover(t *testing.T) {
 }
 
 func TestUninstallSaysWhatItReallyDid(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	if out := r.ok(bin, "uninstall"); !strings.Contains(out, "No ruleseal commit check was installed") || strings.Contains(out, "removed") {
 		t.Fatal(out)
@@ -481,6 +495,7 @@ func TestUninstallSaysWhatItReallyDid(t *testing.T) {
 // ---- strict reading ----
 
 func TestApprovalsHaveExactlyOneReading(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	r.approve("good")
@@ -535,6 +550,7 @@ func TestApprovalsHaveExactlyOneReading(t *testing.T) {
 }
 
 func TestApproverListHasExactlyOneReading(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	cfg := r.read(".ruleseal/config.json")
 	bad := strings.Replace(cfg, `"approvers"`, `"approvers": [], "approvers"`, 1)
@@ -548,6 +564,7 @@ func TestApproverListHasExactlyOneReading(t *testing.T) {
 }
 
 func TestApproverListCannotBeBrokenForGood(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	cfg := r.read(".ruleseal/config.json")
 	var c Config
@@ -576,6 +593,7 @@ func TestApproverListCannotBeBrokenForGood(t *testing.T) {
 // ---- the pull request check protects itself ----
 
 func TestThePullRequestCheckIsProtectedToo(t *testing.T) {
+	t.Parallel()
 	const wf = ".github/workflows/ruleseal.yml"
 	r := empty(t)
 	r.write("AGENTS.md", rules)
@@ -598,6 +616,7 @@ func TestThePullRequestCheckIsProtectedToo(t *testing.T) {
 // ---- everyday worries ----
 
 func TestFortyRuleFilesNeedOnePassphrase(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	for i := 0; i < 40; i++ {
 		r.write(fmt.Sprintf("packages/p%d/AGENTS.md", i), fmt.Sprintf("Package %d: MUST run tests.\n", i))
@@ -612,6 +631,7 @@ func TestFortyRuleFilesNeedOnePassphrase(t *testing.T) {
 
 // The usual setup: CLAUDE.md is a link to AGENTS.md.
 func TestLinkedClaudeFileNeedsNoExtraWork(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	r.link("AGENTS.md", "CLAUDE.md")
@@ -627,6 +647,7 @@ func TestLinkedClaudeFileNeedsNoExtraWork(t *testing.T) {
 
 // While you tune rules on a branch, only the final text needs an approval.
 func TestOneApprovalPerPullRequest(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok(bin, "uninstall") // the pull request check alone
 	r.ok("git", "checkout", "-qb", "tuning")
@@ -643,6 +664,7 @@ func TestOneApprovalPerPullRequest(t *testing.T) {
 // A teammate, a bot or a cloud agent without a key changes a rule. An approver
 // takes the branch, approves, and the same pull request passes.
 func TestApproverUnblocksSomeoneElsesBranch(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	mate := &repo{t, filepath.Join(t.TempDir(), "mate"), t.TempDir()}
 	r.ok("git", "clone", "-q", r.dir, mate.dir) // no hook and no key there
@@ -660,6 +682,7 @@ func TestApproverUnblocksSomeoneElsesBranch(t *testing.T) {
 // Two people approve different rules at the same time. Nothing in .ruleseal
 // may conflict, whichever way the branches are joined.
 func TestParallelApprovalsNeverConflict(t *testing.T) {
+	t.Parallel()
 	for _, join := range [][]string{{"merge", "-q", "--no-edit", "b"}, {"rebase", "-q", "b"}, {"cherry-pick", "b"}} {
 		r := protected(t)
 		for _, b := range []string{"a", "b"} {
@@ -680,6 +703,7 @@ func TestParallelApprovalsNeverConflict(t *testing.T) {
 var internetCall = regexp.MustCompile(`(connect|sendto|sendmsg|bind)\(.*AF_INET`)
 
 func TestFAQMakesNoNetworkCalls(t *testing.T) {
+	// Not parallel: it swaps the program every test uses.
 	strace, err := exec.LookPath("strace")
 	if err != nil {
 		t.Skip("strace is not installed, so this proves nothing here")
@@ -769,4 +793,34 @@ func benchRepo(b *testing.B, files, rulesN int) *repo {
 	}
 	r.commitAll("x")
 	return r
+}
+
+// The pull request check can be there before ruleseal is set up. It must not
+// give every contributor a red cross then, and must not be a way around it later.
+func TestPullRequestBeforeSetup(t *testing.T) {
+	t.Parallel()
+	r := empty(t)
+	r.write("app.go", "package app\n")
+	r.write("AGENTS.md", rules)
+	r.commitAll("start")
+	r.ok("git", "checkout", "-qb", "pr")
+	r.write("app.go", "package app // better\n")
+	r.commitAll("work")
+	if out := r.ok(bin, "check", "--base", "main", "--head", "pr"); !strings.Contains(out, "no rules are protected") {
+		t.Errorf("the person is not told: %s", out)
+	}
+	r.write(".ruleseal/approvals/0000000000000000.json", "{}")
+	r.commitAll("half a store")
+	if out, code := r.try(bin, "check", "--base", "main", "--head", "pr"); code == 0 {
+		t.Errorf("half a setup passes: %s", out)
+	}
+	p := protected(t)
+	p.ok("git", "checkout", "-qb", "pr")
+	p.ok("git", "rm", "-rqf", ".ruleseal")
+	p.write("AGENTS.md", weak)
+	p.ok("git", "add", "-A")
+	p.ok("git", "commit", "--no-verify", "-qm", "take it out")
+	if out, code := p.try(bin, "check", "--base", "main", "--head", "pr"); code == 0 {
+		t.Errorf("removing ruleseal turns the check off: %s", out)
+	}
 }

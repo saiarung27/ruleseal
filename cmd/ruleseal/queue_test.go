@@ -29,6 +29,7 @@ func (r *repo) count() string {
 // The night shift: an agent works for hours, changes a rule on the way, and
 // commits everything together. None of its work may be lost or held up.
 func TestQueueNightShift(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	for i := 1; i <= 8; i++ {
 		r.write("app.go", fmt.Sprintf("package app\n\nvar hour = %d\n", i))
@@ -85,6 +86,7 @@ func TestQueueNightShift(t *testing.T) {
 }
 
 func TestQueueEveryKindOfCommit(t *testing.T) {
+	t.Parallel()
 	for name, args := range map[string][]string{
 		"all":   {"commit", "-qam", "x"},
 		"paths": {"commit", "-qm", "x", "--", "AGENTS.md", "app.go"},
@@ -139,6 +141,7 @@ func TestQueueEveryKindOfCommit(t *testing.T) {
 }
 
 func TestQueueOnlyARuleChange(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak)
 	// Exit code 0: a loop that stops on errors must not end at 2am.
@@ -153,6 +156,7 @@ func TestQueueOnlyARuleChange(t *testing.T) {
 
 // Leaving a file out of a merge would mark it as merged and lose it for good.
 func TestQueueNeverParksPartOfAMerge(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "agent")
 	r.write("AGENTS.md", weak)
@@ -195,6 +199,7 @@ func TestQueueNeverParksPartOfAMerge(t *testing.T) {
 
 // A rule file that newly pulls in ordinary files holds back only itself.
 func TestQueueHoldsBackAsLittleAsPossible(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", rules+"@docs/guide.md\n")
 	r.write("docs/guide.md", "a long guide\n")
@@ -220,6 +225,7 @@ func TestQueueHoldsBackAsLittleAsPossible(t *testing.T) {
 // An unapproved rule that got into the branch must not hold up the work that
 // follows. The next commit, whatever is in it, puts the branch right.
 func TestQueueNextCommitRepairsTheBranch(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("gone/AGENTS.md", "keep me\n")
 	r.approve("second file")
@@ -258,6 +264,7 @@ func TestQueueNextCommitRepairsTheBranch(t *testing.T) {
 // No terminal means nobody is typing, so the folder is put right. A person who
 // is still writing at a terminal is left alone.
 func TestAfterLooseEdits(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	commit := func(terminal bool, n string) string {
 		t.Helper()
@@ -297,6 +304,7 @@ func TestAfterLooseEdits(t *testing.T) {
 }
 
 func TestAfterSwitchingBranches(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	if out := r.ok("git", "checkout", "-qb", "clean"); out != "" {
 		t.Fatalf("an ordinary switch must be quiet: %s", out)
@@ -319,6 +327,7 @@ func TestAfterSwitchingBranches(t *testing.T) {
 
 // Damage to the approvals themselves is never parked or let through.
 func TestQueueDoesNotSoftenTampering(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*"))
 	for _, p := range recs {
@@ -347,6 +356,7 @@ func TestQueueDoesNotSoftenTampering(t *testing.T) {
 
 // Agents often work in worktrees that are deleted afterwards.
 func TestQueueSurvivesADeletedWorktree(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	wt := &repo{t, filepath.Join(t.TempDir(), "wt"), r.home}
 	r.ok("git", "worktree", "add", "-q", wt.dir, "-b", "agent-7")
@@ -382,6 +392,7 @@ func TestQueueSurvivesADeletedWorktree(t *testing.T) {
 // Anyone can write to the queue, so it must not become a way to write elsewhere
 // or to hide text from the person reading it.
 func TestQueueIsNotTrusted(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	outside := t.TempDir()
 	r.link(outside, "linked")
@@ -415,6 +426,7 @@ func TestQueueIsNotTrusted(t *testing.T) {
 
 // The morning is the one moment a person looks. "Nothing is waiting" must be true.
 func TestQueueNeverGivesFalseComfort(t *testing.T) {
+	t.Parallel()
 	calm := func(r *repo) bool {
 		out, code := r.try(bin, "queue")
 		return code == 0 && strings.Contains(out, "No rule changes are waiting") && !strings.Contains(out, "!") && !strings.Contains(out, "Note")
@@ -471,6 +483,7 @@ func TestQueueNeverGivesFalseComfort(t *testing.T) {
 
 // The start of a run: whatever happened before, agents read approved rules.
 func TestParkCommand(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	if out := r.ok(bin, "park"); !strings.Contains(out, "Every rule file is the approved version") {
 		t.Fatal(out)
@@ -517,6 +530,7 @@ func TestParkCommand(t *testing.T) {
 
 // A person who edits a rule and simply commits must never lose a letter.
 func TestQueueNeverLosesText(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", rules+"First draft.\n")
 	r.ok("git", "add", "AGENTS.md")
@@ -589,6 +603,7 @@ func TestQueueNeverLosesText(t *testing.T) {
 // People pull package.json or a script into their rules. Holding those back
 // would break the very commit they belong to.
 func TestQueueLeavesWorkFilesAlone(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("package.json", "{1}\n")
 	r.write("README.md", "readme\n")
@@ -612,6 +627,7 @@ func TestQueueLeavesWorkFilesAlone(t *testing.T) {
 // Found by the first live agent, 27 December 2026: it changed two rules in two
 // commits. The second suggestion replaced the first, without a word.
 func TestQueueKeepsSeparateEditsOfOneNight(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", "# Rules\n\nRun unittest.\nOne commit per task.\nNEVER push.\n")
 	r.approve("base")
@@ -649,6 +665,7 @@ func TestQueueKeepsSeparateEditsOfOneNight(t *testing.T) {
 
 // Suggestions from two worktrees, approved one after the other.
 func TestQueueSecondApprovalKeepsTheFirst(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	for _, b := range []string{"one", "two"} {
 		wt := &repo{t, filepath.Join(t.TempDir(), b), r.home}
@@ -673,6 +690,7 @@ func TestQueueSecondApprovalKeepsTheFirst(t *testing.T) {
 }
 
 func TestQueueNamesTheDamage(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	recs, _ := filepath.Glob(filepath.Join(r.dir, ".ruleseal/approvals/*"))
 	for _, p := range recs {
@@ -684,6 +702,7 @@ func TestQueueNamesTheDamage(t *testing.T) {
 }
 
 func TestCombine(t *testing.T) {
+	t.Parallel()
 	const base = "1\n2\n3\n4\n"
 	for _, c := range []struct{ a, b, want string }{
 		{"A\n2\n3\n4\n", "1\n2\n3\nB\n", "A\n2\n3\nB\n"},
@@ -739,6 +758,7 @@ func FuzzCombineLosesNothing(f *testing.F) {
 // Found by the second audit: git runs no commit check for these, so an agent
 // read the weaker rule for the rest of the night.
 func TestAfterGitWentAroundTheCheck(t *testing.T) {
+	t.Parallel()
 	for name, do := range map[string]func(r *repo){
 		"cherry-pick":        func(r *repo) { r.ok("git", "cherry-pick", "agent~1") },
 		"several picks":      func(r *repo) { r.ok("git", "cherry-pick", "main..agent") },
@@ -794,10 +814,11 @@ func TestAfterGitWentAroundTheCheck(t *testing.T) {
 
 // The new hooks must keep a person's own hooks running, with their input.
 func TestAfterHooksKeepYours(t *testing.T) {
+	t.Parallel()
 	r := empty(t)
 	r.write("AGENTS.md", rules)
 	for _, h := range []string{"post-commit", "post-merge", "post-rewrite"} {
-		r.write(".git/hooks/"+h, "#!/bin/sh\necho \"MINE-$(basename $0) $1 $(cat | wc -l)\" >> \"$(git rev-parse --show-toplevel)/mine.log\"\n")
+		r.write(".git/hooks/"+h, "#!/bin/sh\necho \"MINE-$(basename $0) $1 $(cat | wc -l | tr -d ' ')\" >> \"$(git rev-parse --show-toplevel)/mine.log\"\n")
 		os.Chmod(filepath.Join(r.dir, ".git/hooks", h), 0o755)
 	}
 	r.terminal([]string{pass, pass}, "init")
@@ -815,6 +836,7 @@ func TestAfterHooksKeepYours(t *testing.T) {
 // What the queue screen recommends for keeping only part of a suggestion. Found
 // by playing the owner after a live agent mixed a good change with a bad one.
 func TestQueueTakeEditApprove(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.write("AGENTS.md", weak+"Lint before every commit.\n")
 	r.ok("git", "commit", "-qam", "good and bad")
@@ -844,6 +866,7 @@ func TestQueueTakeEditApprove(t *testing.T) {
 
 // Repairing the folder between two picks would make git stop half-way.
 func TestAfterWaitsForAllPicks(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "agent")
 	for i, text := range []string{weak, weak + "More.\n"} {
@@ -866,6 +889,7 @@ func TestAfterWaitsForAllPicks(t *testing.T) {
 // Neither of these can be repaired without a person, and neither is made worse
 // by the next commit, so the work goes on.
 func TestQueueOldProblemsDoNotStopNewWork(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	work := func(n string) string {
 		t.Helper()
@@ -916,6 +940,7 @@ func TestQueueOldProblemsDoNotStopNewWork(t *testing.T) {
 // Found by the random long run: a cherry-picked approval looked like damage,
 // which stopped all work and could not be approved away.
 func TestCherryPickedApproval(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	r.ok("git", "checkout", "-qb", "side")
 	r.write("AGENTS.md", "One.\n"+rules)
@@ -971,6 +996,7 @@ func TestCherryPickedApproval(t *testing.T) {
 }
 
 func TestParkKeepsWindowsLineEndings(t *testing.T) {
+	t.Parallel()
 	r := protected(t)
 	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
 	r.write("AGENTS.md", crlf(weak))

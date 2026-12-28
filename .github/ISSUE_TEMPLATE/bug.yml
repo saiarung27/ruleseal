@@ -1,0 +1,45 @@
+name: Something is wrong
+description: ruleseal did something it should not, or did not do what it says.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get? Please paste the exact output.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: |
+        1. git init, ruleseal init
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `ruleseal version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: macOS 26, git 2.55, PowerShell
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Which agent or tool made the commit, if any?
+      placeholder: Claude Code, Codex, Cursor, by hand
+  - type: dropdown
+    id: lost
+    attributes:
+      label: Did you lose any text?
+      description: ruleseal promises never to lose any, so these come first.
+      options: ["No", "Yes", "Not sure"]
+    validations:
+      required: true
