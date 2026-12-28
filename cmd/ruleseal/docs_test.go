@@ -113,7 +113,7 @@ func TestActionsArePinned(t *testing.T) {
 
 func TestReleaseNotes(t *testing.T) {
 	t.Parallel()
-	if out, err := exec.Command("sh", top+"/scripts/notes.sh", "Unreleased").CombinedOutput(); err != nil || !strings.Contains(string(out), "first release") {
+	if out, err := exec.Command("sh", top+"/scripts/notes.sh", "v0.1.0").CombinedOutput(); err != nil || !strings.Contains(string(out), "first release") {
 		t.Errorf("%v %s", err, out)
 	}
 	if out, err := exec.Command("sh", top+"/scripts/notes.sh", "v99.0.0").CombinedOutput(); err == nil {

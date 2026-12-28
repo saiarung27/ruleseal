@@ -2,7 +2,7 @@
 
 What a user would notice. Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may change how things work, and will say so here.
 
-## Unreleased
+## 0.1.0 (2026-12-28)
 
 The first release.
 
