@@ -31,17 +31,15 @@ Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and t
 
 ## Quick start
 
-> [!NOTE]
-> There is no release yet, so there is nothing to download. Until the first release is out, build ruleseal with Go 1.26.12 or newer:
-> `go install github.com/saiarung27/ruleseal/cmd/ruleseal@main`
-
-**Once the first release is out**, install on macOS or Linux. This needs no sudo, and checks the download against its checksum:
+**Install** on macOS or Linux. This needs no sudo, and checks the download against its checksum:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/saiarung27/ruleseal/main/install.sh | sh
 ```
 
-On Windows, once the first release is out, download the program from the [release page](https://github.com/saiarung27/ruleseal/releases).
+Or build it with Go 1.26.12 or newer: `go install github.com/saiarung27/ruleseal/cmd/ruleseal@latest`
+
+On Windows, download the program from the [release page](https://github.com/saiarung27/ruleseal/releases).
 
 **Look around** first. Neither command needs any setup or changes your files:
 
@@ -152,7 +150,7 @@ One author's agent [wrote six rules in its user's name](https://dev.to/jenatechi
 
 ruleseal is early software, written with AI help. Every change is tested on Linux, macOS and Windows against real git. No independent person has reviewed its security yet. Please read [what it does not do](docs/limits.md) before you rely on it.
 
-Each release will come with signed proof of where it was built. To check a download:
+Each release comes with signed proof of where it was built. To check a download:
 
 ```sh
 gh attestation verify ruleseal-linux-amd64 --repo saiarung27/ruleseal
