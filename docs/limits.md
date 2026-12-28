@@ -10,6 +10,7 @@
 - **Rebase, cherry-pick, fast-forward merges and `--no-verify` cannot be stopped,** because git doesn't offer a way. ruleseal repairs the folder right after them, but the branch keeps the unapproved rule until the next commit puts it right. Someone who switches off all hooks avoids that too.
 - **It does not work with GitHub merge queues.** There, GitHub runs the workflow as the pull request changed it, so the check could be switched off. A required check will simply never finish.
 - **It cannot stop a hostile program running as you.** Such a program could replace ruleseal, or record your passphrase as you type. The passphrase stops an agent that takes shortcuts, not malware.
+- **A very slow writer can lose its text.** `agent ... > AGENTS.md` empties the file at once and fills it later. If ruleseal puts the approved rules back in between, it still collects the late text, but only for an hour, and not when `.git` is on another disk.
 - **On Windows, approve in a console window** such as PowerShell or Windows Terminal. In a terminal that is not a real console, such as some setups of Git Bash, ruleseal thinks an agent is asking and refuses.
 - **Never type the passphrase into a chat.** An agent that has it can approve anything.
 - **It does not judge a change.** The "look closely" hint only counts words like MUST and NEVER and spots mixed alphabets. Read the change.

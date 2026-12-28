@@ -342,3 +342,110 @@ func TestApproveWhileOthersWork(t *testing.T) {
 		r.ok("git", "commit", "-qm", "approved")
 	}
 }
+
+// Many programs save in two steps: empty the file, then write the new text. What
+// is there in between is not a suggestion, and the text that follows must not
+// get lost.
+func TestHalfWrittenFile(t *testing.T) {
+	t.Parallel()
+	for _, pause := range []time.Duration{20, 60, 120, 250, 400} {
+		r := protected(t)
+		f, err := os.OpenFile(filepath.Join(r.dir, "AGENTS.md"), os.O_WRONLY|os.O_TRUNC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, part := range []string{weak[:10], weak[10:]} {
+				time.Sleep(pause * time.Millisecond)
+				if _, err := f.WriteString(part); err != nil {
+					t.Error(err)
+				}
+			}
+			f.Close()
+		}()
+		r.ok(bin, "park")
+		<-done
+		r.ok(bin, "park")
+		files, _ := filepath.Glob(filepath.Join(r.dir, ".git/ruleseal/queue/*.json"))
+		if len(files) != 1 {
+			t.Errorf("pause %d ms: %d suggestions, want 1", pause, len(files))
+		}
+		checkKept(t, r, []string{weak})
+		if out := r.ok(bin, "queue"); !strings.Contains(out, "1 rule change is waiting") {
+			t.Errorf("pause %d ms: %s", pause, out)
+		}
+		if got := r.read("AGENTS.md"); got != rules {
+			t.Errorf("pause %d ms: the approved rules are not back: %q", pause, got)
+		}
+	}
+}
+
+// "agent ... > AGENTS.md" empties the file at once and writes it much later,
+// here after two commits of somebody else. The person must still get the text.
+func TestSlowWriter(t *testing.T) {
+	t.Parallel()
+	r := protected(t)
+	c := exec.Command("sh", "-c", "(read go; cat <<'EOF'\n"+weak+"EOF\n) > AGENTS.md")
+	c.Dir = r.dir
+	in, err := c.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); r.read("AGENTS.md") != ""; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the shell did not empty the file")
+		}
+	}
+	for _, n := range []string{"one.go", "two.go"} {
+		r.write(n, "package x\n")
+		r.ok("git", "add", n)
+		r.ok("git", "commit", "-qm", n)
+		if got := r.read("AGENTS.md"); got != rules {
+			t.Errorf("the approved rules are not back after %s: %q", n, got)
+		}
+	}
+	if _, err := in.Write([]byte("go\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	out := r.ok(bin, "queue")
+	if !strings.Contains(out, "1 rule change is waiting") || !strings.Contains(out, "+ Agents may ask") {
+		t.Errorf("the late text is not in the queue:\n%s", out)
+	}
+	r.approve("fine")
+	if got := r.read("AGENTS.md"); got != weak {
+		t.Errorf("approving did not bring it: %q", got)
+	}
+}
+
+// Files that were moved away are deleted again, but not while they may change.
+func TestMovedFilesAreCleanedUp(t *testing.T) {
+	t.Parallel()
+	r := protected(t)
+	r.write("AGENTS.md", weak)
+	r.ok(bin, "park")
+	count := func() int {
+		all, _ := filepath.Glob(filepath.Join(r.dir, ".git/ruleseal/.tmp-*"))
+		return len(all)
+	}
+	r.ok(bin, "park")
+	if n := count(); n != 2 {
+		t.Fatalf("%d files are kept, want the file and its note", n)
+	}
+	notes, _ := filepath.Glob(filepath.Join(r.dir, ".git/ruleseal/.tmp-*.json"))
+	old := time.Now().Add(-keepMoved - time.Minute)
+	if err := os.Chtimes(notes[0], old, old); err != nil {
+		t.Fatal(err)
+	}
+	r.ok(bin, "park")
+	if n := count(); n != 0 {
+		t.Errorf("%d files are left after an hour", n)
+	}
+}
