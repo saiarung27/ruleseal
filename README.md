@@ -17,6 +17,8 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
+> **Status: early software.** ruleseal is tested on Linux, macOS and Windows, but no independent person has reviewed its security yet. Read [what it does not do](docs/limits.md) and the [full status](#status) before you rely on it.
+
 ![ruleseal at work: the commit lands, the rule change waits](docs/demo/demo.gif)
 
 Coding agents follow `AGENTS.md` and `CLAUDE.md`. They can also edit them, and the next session obeys the edit, often before anyone has read it. ruleseal lets the agent's work through, puts your approved rules back, and keeps the suggested change until you decide.
