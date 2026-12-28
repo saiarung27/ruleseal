@@ -932,8 +932,10 @@ func TestKeyIsNeverOverwritten(t *testing.T) {
 	if now, _ := os.ReadFile(filepath.Join(r.home, "approver_key")); !bytes.Equal(key, now) {
 		t.Fatal("init replaced an existing key")
 	}
-	// The repair command from the message really works.
-	out, code := r.terminal([]string{"the first passphrase"}, "key")
+	// The repair command from the message really works. No terminal needed:
+	// the command fails before any prompt, and a PTY on macOS can lose the
+	// output of a process that exits quickly.
+	out, code := r.try(bin, "key")
 	i := strings.Index(out, "ssh-keygen -y")
 	if code == 0 || i < 0 {
 		t.Fatal(out)
