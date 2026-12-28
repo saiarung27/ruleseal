@@ -180,6 +180,7 @@ func checkKept(t *testing.T, r *repo, marks []string) {
 func TestCommitsInOneFolder(t *testing.T) {
 	t.Parallel()
 	r := protected(t)
+	outside := t.TempDir() // the pretend agents' scratch space, never inside the repo
 	var marks []string
 	var mu sync.Mutex
 	var agents, others sync.WaitGroup
@@ -212,7 +213,13 @@ func TestCommitsInOneFolder(t *testing.T) {
 				os.WriteFile(filepath.Join(r.dir, mark+".go"), []byte("package x\n"), 0o644)
 				mu.Lock()
 				b, _ := os.ReadFile(filepath.Join(r.dir, "AGENTS.md"))
-				if err := writeAtomic(filepath.Join(r.dir, "AGENTS.md"), append(b, "Lesson "+mark+"\n"...), 0o644); err != nil {
+				// Write the new text outside the repo and rename it in, like a
+				// real editor. A temp file inside the repo can be swept up by
+				// another agent's git add -A and committed half-made.
+				tmp := filepath.Join(outside, mark+".tmp")
+				if err := os.WriteFile(tmp, append(b, "Lesson "+mark+"\n"...), 0o644); err != nil {
+					t.Error(err)
+				} else if err := os.Rename(tmp, filepath.Join(r.dir, "AGENTS.md")); err != nil {
 					t.Error(err)
 				}
 				marks = append(marks, mark)
@@ -245,7 +252,7 @@ func TestCommitsInOneFolder(t *testing.T) {
 	// between another's check and its commit. The next commit must repair that.
 	r.write("last.go", "package x\n")
 	r.ok("git", "add", "last.go")
-	run("commit", "-qm", "last")
+	r.ok("git", "commit", "-qm", "last") // must land, so the repair definitely runs
 	if got := r.committed("AGENTS.md"); got != rules {
 		t.Errorf("a rule nobody approved stayed on the branch:\n%s", got)
 	}
