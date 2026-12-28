@@ -259,9 +259,19 @@ func putBack(root string, only map[string]bool) (done []Finding, left []Finding,
 	if len(problems) > 0 {
 		return nil, nil, damaged(problems, base)
 	}
+	if err := gather(root, t, s); err != nil {
+		return nil, nil, err
+	}
 	fs, _, err := s.findings(t)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Many programs empty a file and then write it. Give them a moment.
+	for try := 0; try < 10 && anyFresh(root, fs); try++ {
+		time.Sleep(30 * time.Millisecond)
+		if t, s, fs, err = diskFindings(root); err != nil {
+			return nil, nil, err
+		}
 	}
 	for _, f := range fs {
 		if only != nil && !only[f.Path] {
@@ -283,11 +293,7 @@ func putBack(root string, only map[string]bool) (done []Finding, left []Finding,
 				}
 			}
 		}
-		late := func(c Content) error {
-			more := f
-			more.Now = c
-			return enqueue(root, t, s, more, false)
-		}
+		late := func(c Content) error { return saveLater(root, t, s, f.Path, f.Now, c) }
 		if err := replace(root, f.Path, f.Now, to, late); err != nil {
 			return done, left, err
 		}
@@ -682,6 +688,9 @@ func firmWords(t *Tree, s *State, f Finding) string {
 }
 
 func cmdQueue(root string, args []string) error {
+	if err := collect(root); err != nil {
+		return err
+	}
 	if len(args) > 0 { // reading alone changes nothing and never waits
 		release, err := holdQueue(root)
 		if err != nil {

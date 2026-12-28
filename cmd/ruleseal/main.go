@@ -386,6 +386,9 @@ func cmdDiff(root string) error {
 }
 
 func cmdApprove(root, reason string, ids []string) error {
+	if err := collect(root); err != nil {
+		return err
+	}
 	t, s, fs, err := diskFindings(root)
 	if err != nil {
 		return err

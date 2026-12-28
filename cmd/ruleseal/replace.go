@@ -90,17 +90,22 @@ func replace(root, p string, seen, to Content, save func(Content) error) error {
 		}
 	}
 	for _, name := range aside {
+		fi, err := os.Lstat(name)
+		if err != nil {
+			return err
+		}
 		old, err := contentAt(name)
 		if err == nil && !same(old, seen) && !same(old, to) {
-			time.Sleep(50 * time.Millisecond) // a program may be half way through writing it
-			if old, err = contentAt(name); err == nil {
-				err = save(old)
-			}
+			err = save(old)
 		}
 		if err != nil {
 			return errors.Join(err, move(name, full))
 		}
-		if err := remove(name); err != nil {
+		if fi.Mode().IsRegular() && old.Kind == kindFile && filepath.Dir(name) == dir {
+			if err := watch(root, p, name, fi, old); err != nil {
+				return err
+			}
+		} else if err := remove(name); err != nil {
 			return err
 		}
 	}

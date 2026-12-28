@@ -51,7 +51,7 @@ Everything is in `cmd/ruleseal`, as one program without internal libraries.
 | `store.go` | Reads approvals strictly, and decides what is approved |
 | `sign.go`, `pins.go` | Keys, signatures, and which clones you trust |
 | `queue.go`, `merge.go` | Saves suggestions, combines them, and puts approved rules back |
-| `replace.go` | Swaps files so that an edit made at the same moment is not lost |
+| `replace.go`, `late.go` | Swap files so that an edit made at the same moment is not lost, and collect text that arrives late |
 | `show.go` | Shows a change so that nothing in it is hidden |
 | `console.go`, `tty_*.go` | Talks to the person's terminal, never to a pipe |
 | `hooks.go` | Installs the git hooks and keeps yours |
